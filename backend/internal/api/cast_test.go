@@ -61,7 +61,7 @@ func TestCastAPI(t *testing.T) {
 	}
 	dev := on.Devices[0].ID
 	var trackID int64
-	if err := e.pool.QueryRow(ctx, `SELECT min(id) FROM tracks`).Scan(&trackID); err != nil {
+	if err := e.pool.QueryRow(ctx, `SELECT min(id) FROM tracks WHERE format = 1`).Scan(&trackID); err != nil {
 		t.Fatal(err)
 	}
 	c.json("PUT", "/api/cast/"+dev+"/queue", map[string]any{"items": []any{}, "current": "a"}, 400, nil)

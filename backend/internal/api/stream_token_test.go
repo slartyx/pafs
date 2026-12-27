@@ -19,7 +19,7 @@ func TestStreamToken(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	var trackID, other, userID int64
-	if err := e.pool.QueryRow(ctx, `SELECT min(id), max(id) FROM tracks`).Scan(&trackID, &other); err != nil {
+	if err := e.pool.QueryRow(ctx, `SELECT min(id), max(id) FROM tracks WHERE format = 1`).Scan(&trackID, &other); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.pool.QueryRow(ctx, `SELECT id FROM users WHERE username = 'tester'`).Scan(&userID); err != nil {
