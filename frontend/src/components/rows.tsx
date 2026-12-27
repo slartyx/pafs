@@ -166,6 +166,13 @@ function Facts({ f, showLabel, isBook }: { f: Folder; showLabel: boolean; isBook
   );
 }
 
+/**
+ * The desktop rows are containers: their columns follow the width of the row, not of the window
+ * (an open queue leaves the list half of it). The name always keeps room; the other columns join
+ * when there is enough. In a narrow row the buttons only take their place on hover.
+ */
+const rowActions = "hidden items-center group-hover:flex group-aria-selected:flex @2xl:flex @2xl:opacity-0 @2xl:group-hover:opacity-100 @2xl:group-aria-selected:opacity-100";
+
 interface FolderRowProps {
   f: Folder | undefined;
   selected?: boolean;
@@ -226,32 +233,33 @@ export const FolderRow = memo(function FolderRow({ f, selected, compact, showPat
       aria-selected={selected}
       onClick={() => onOpen(f)}
       onContextMenu={press.handlers.onContextMenu}
-      className={`group mx-1 flex h-full min-w-0 cursor-pointer items-center gap-3 overflow-hidden rounded-md px-3 ${
+      className={`group @container mx-1 flex h-full min-w-0 cursor-pointer items-center gap-3 overflow-hidden rounded-md px-3 ${
         selected ? "bg-sel ring-1 ring-accent/40" : "hover:bg-elev"
       }`}
     >
       <Icon size={18} className={`shrink-0 ${f.isRelease ? "text-accent" : "text-muted"}`} />
-      <div className="min-w-0 flex-1 truncate font-mono text-[13px] leading-5" title={f.name}>
-        {prefix && <span className="text-muted">{prefix}</span>}
-        {f.isRelease ? <ReleaseName name={f.name} episode={f.episode} trimSeries={trimSeries} /> : f.name}
+      {/* short of room the path gives way first, then the name */}
+      <div className="flex min-w-0 flex-1 font-mono text-[13px] leading-5" title={prefix + f.name}>
+        {prefix && <span className="hidden min-w-10 shrink-[1000000] truncate text-muted @2xl:block">{prefix}</span>}
+        {f.isRelease ? <ReleaseName name={f.name} episode={f.episode} trimSeries={trimSeries} className="min-w-0 truncate" /> : <span className="min-w-0 truncate">{f.name}</span>}
       </div>
       {isBook && <EpisodeCol episode={f.episode} className="w-11" />}
       {f.isRelease && <BookState f={f} />}
-      <div className="hidden min-w-0 items-center gap-3 text-xs text-muted md:flex md:w-[42%] lg:w-[38%]">
-        <span className="w-24 shrink-0 tabular-nums">
+      <div className={`${f.plays ? "flex" : "hidden @2xl:flex"} shrink-0 items-center gap-3 text-xs text-muted @4xl:w-[40%]`}>
+        <span className="hidden w-24 shrink-0 tabular-nums @2xl:inline">
           {f.isRelease ? `${f.relTracks} trk · ${duration(f.durationMs)}` : `${number(f.children)} dirs`}
         </span>
-        <span className="w-28 shrink-0 truncate text-accent">{isBook ? (f.series || "") : (f.series || f.genre || "")}</span>
-        <span className="min-w-0 flex-1 truncate">{showLabel ? (f.label ?? "") : ""}</span>
-        <span className="hidden w-20 shrink-0 tabular-nums xl:inline">{f.isRelease ? bytes(f.size) : ""}</span>
+        <span className="hidden w-28 shrink-0 truncate text-accent @3xl:inline">{isBook ? (f.series || "") : (f.series || f.genre || "")}</span>
+        <span className="hidden min-w-0 flex-1 truncate @4xl:inline">{showLabel ? (f.label ?? "") : ""}</span>
+        <span className="hidden w-20 shrink-0 tabular-nums @6xl:inline">{f.isRelease ? bytes(f.size) : ""}</span>
         {f.plays ? (
-          <span className="w-20 shrink-0 text-right tabular-nums text-accent">{f.plays}×</span>
+          <span className="shrink-0 text-right tabular-nums text-accent @4xl:w-20">{f.plays}×</span>
         ) : (
-          <span className="hidden w-20 shrink-0 tabular-nums lg:inline">{date(f.mtime)}</span>
+          <span className="hidden w-20 shrink-0 tabular-nums @4xl:inline">{date(f.mtime)}</span>
         )}
       </div>
       <Badge b={folderBadge(f)} />
-      <div className="flex items-center opacity-0 group-hover:opacity-100 group-aria-selected:opacity-100">
+      <div className={rowActions}>
         <IconButton
           label="play"
           className="size-9"
@@ -343,7 +351,7 @@ export const TrackRow = memo(function TrackRow({ t, index, selected, compact, sh
       aria-selected={selected}
       onClick={() => onPlay(index)}
       onContextMenu={press.handlers.onContextMenu}
-      className={`group mx-1 flex h-full cursor-pointer items-center gap-3 rounded-md px-3 ${
+      className={`group @container mx-1 flex h-full cursor-pointer items-center gap-3 rounded-md px-3 ${
         selected ? "bg-sel ring-1 ring-accent/40" : "hover:bg-elev"
       }`}
     >
@@ -351,10 +359,13 @@ export const TrackRow = memo(function TrackRow({ t, index, selected, compact, sh
         {isCurrent ? <Eq playing={isPlaying} /> : num}
       </span>
       <div className="min-w-0 flex-1">
-        <div className={`truncate text-sm leading-5 ${isCurrent ? "text-accent" : ""}`}>{t.title}</div>
+        <div className={`truncate text-sm leading-5 ${isCurrent ? "text-accent" : ""}`}>
+          {t.title}
+          {!showRelease && t.artist && <span className="text-muted @2xl:hidden"> · {t.artist}</span>}
+        </div>
         {showRelease && sub && <div className="truncate text-xs text-muted">{sub}</div>}
       </div>
-      {!showRelease && <div className="hidden w-1/4 truncate text-sm text-muted md:block">{t.artist}</div>}
+      {!showRelease && <div className="hidden w-1/4 truncate text-sm text-muted @2xl:block">{t.artist}</div>}
       {extra && (
         <span className="flex shrink-0 items-center justify-end gap-1.5 text-right text-xs tabular-nums text-accent">
           {t.userName && (
@@ -368,7 +379,7 @@ export const TrackRow = memo(function TrackRow({ t, index, selected, compact, sh
       )}
       <span className="w-12 shrink-0 text-right font-mono text-xs tabular-nums text-muted">{duration(t.durationMs)}</span>
       <Badge b={trackBadge(t)} />
-      <div className="flex items-center opacity-0 group-hover:opacity-100 group-aria-selected:opacity-100">
+      <div className={rowActions}>
         <IconButton
           label="add to queue"
           className="size-9"
