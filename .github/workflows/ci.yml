@@ -39,7 +39,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
