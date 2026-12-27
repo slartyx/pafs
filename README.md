@@ -1,28 +1,30 @@
 # plain.audio.fs
 
-`v0.7` · self-hosted audio streaming for very large MP3/FLAC collections
+`v0.7.1` · self-hosted audio streaming for very large MP3/FLAC collections
 
-plain.audio.fs treats your music the way it is stored: **directories first**. No scraped metadata, no
-album grid – just your tree, full release names like
-`Bonobo-Migration-(ZEN195)-WEB-2017-GRP`, and a player that starts instantly. It is built for collections
-of hundreds of thousands to over a million tracks, including scene-style structures (label dirs, month
-dirs, zipscript dirs, NFOs).
+plain.audio.fs treats your music the way it is stored: **directories first**. Your folder tree and full release
+names like `Bonobo-Migration-(ZEN195)-WEB-2017-GRP` come first, with an instant player, an optional **cover grid**
+(list/covers switch on any list), and optional on-demand cover art and release/label facts (all toggleable off). It
+is built for collections of hundreds of thousands to over a million tracks, including scene-style structures (label
+dirs, month dirs, zipscript dirs, NFOs).
 
-- **one binary:** `pafs` – Go server with the web UI embedded; PostgreSQL 17 (`pg_trgm`) for the index
+- **one binary:** `pafs` – Go server with the web UI embedded; PostgreSQL 17 (`pg_trgm`, optional `pgvector`) for the index
 - **fast at scale:** keyset pagination everywhere, trigram search, virtualized lists; p95 < 50 ms on 1M tracks
-- **gapless:** dual-deck player engine, MediaSession (lock screen, media keys, bluetooth)
-- **lowercase, minimal UI:** React + Vite + Tailwind, installable as a PWA; fifteen themes (dark:
-  `terminal-dark`, `oled-black`, `nord-slate`, `phosphor-amber`, `phosphor-green`, `tokyo-night`, `gruvbox-dark`,
-  `dracula-violet`, `solarized-dark`, `vinyl-crimson`, `synthwave`, `espresso`; light: `paper-light`,
-  `solarized-light`, `snow-light`) that follow the user to every device
-- **playback quality:** the original file, or opus 192k / 128k / 64k or mp3 192k transcoded on the fly by ffmpeg;
-  `auto` switches to opus 128k on mobile data
-- **casting:** play the queue on Chromecast, Google Home / Nest speakers and groups, Google TV – it keeps playing
-  when the phone is locked or the browser closed
-- **playlists and generator:** save the queue as a playlist; the generator draws random tracks or release dirs
-  by text, library, genre, year, language, artist, label and date added – also as smart playlists that draw anew
-  on every play
-- **optional:** ai sound search (CLAP + pgvector), chat with "now playing", listening history
+- **gapless player & transcoding:** dual-deck engine, MediaSession (lock screen, media keys, bluetooth, Android Auto),
+  original file or on-the-fly Opus (192k / 128k / 64k) and MP3 (192k) via ffmpeg; `auto` switches to Opus on mobile data
+- **lowercase, minimal UI:** React + Vite + Tailwind, installable as a PWA; list view and cover grid, DOS-font `.nfo`
+  viewer, optional release/artist/label facts, fifteen themes (12 dark, 3 light) synced per user across devices
+- **audiobooks:** dedicated three-tab view with covers (`started`, `series`, `all`), cross-device resume, −15 s / +30 s
+  jumps, 1.0x–2.0x playback speed, automatic genre classification and manual per-series overrides
+- **Subsonic / OpenSubsonic API:** `/rest` for mobile apps (Symfonium, Tempus, Ultrasonic, DSub, …) with synced
+  favorites, playlists, play queue, audiobooks/bookmarks and now-playing status
+- **casting:** Google Cast (Chromecast, Google Home/Nest speakers & groups, Google TV) and UPnP/DLNA (Kodi, HEOS, TVs)
+  in the server's network with automatic reconnect and restart recovery, plus Chrome browser casting from outside the LAN
+- **playlists, generator & wanted list:** static and smart playlists, random track/release generator, copy-paste web
+  list import, and a wanted list that tracks missing releases automatically
+- **optional extras:** AI sound search & interactive **AI atlas** (CLAP + pgvector: sound map, moods, clusters,
+  similar labels/artists, genre check, duplicates, listening profile), live chat with "now playing" & listen along,
+  listening history, rate-limited downloads
 
 ## quick start (docker)
 
@@ -140,7 +142,9 @@ deletes **nothing** in that library.
 ## https
 
 The PWA and its service worker need HTTPS (except on `localhost`). Put plain.audio.fs behind a reverse proxy (Caddy,
-Traefik, nginx) and set `PAFS_TRUSTED_PROXIES` to the proxy address (secure cookies then follow automatically).
+Traefik, nginx) and set `PAFS_TRUSTED_PROXIES` to the proxy address (secure cookies then follow automatically). If
+the proxy runs on the same host, bind `127.0.0.1:${PAFS_PORT:-8080}:8080` in `docker-compose.yml` so port 8080 is not
+exposed directly.
 Example Caddy:
 
 ```
@@ -223,15 +227,17 @@ the session up again (`connecting to <device>…`); only after 3 minutes without
   looks local). Everybody else neither sees nor controls them.
 - **outside the server's network** Chrome (Android, desktop) casts itself to the Cast devices of the own network:
   `play on…` → `cast device…` opens Chrome's device dialog. The device fetches audio and cover from the pafs address
-  the browser uses (it must be reachable from there with a valid HTTPS certificate), with signed links. It gets the
-  queue 50 entries at a time; the next ones follow while the tab is open. Safari / iPhone and Firefox cannot cast
-  from the browser, DLNA devices are reachable only from the server's network.
+  the browser uses (it must be reachable from there with a valid HTTPS certificate), with signed links. It sends up to
+  50 entries per batch (capped at 48 KB per message to stay below Cast's 64 KB limit) and refills while the tab is
+  open. Safari / iPhone and Firefox cannot cast from the browser, DLNA devices are reachable only from the server's
+  network.
 - native Windows install: allow `pafs.exe` inbound UDP in the firewall (mDNS and SSDP answers) and inbound TCP on
   the pafs port (the devices fetch the audio).
 
 ## usage
 
-**desktop:** left the dir tree / artists / labels, search on top (`/`), player at the bottom, queue on the right.
+**desktop:** navigation and dir tree / artists / labels on the left, search on top (`/`), player at the bottom (with
+a `[cp]` button on the release line to copy `/me is now playing <release>/<file>`), queue on the right.
 
 | key | action |
 |---|---|
@@ -349,7 +355,8 @@ release dir of an audiobook library, whether it is one long file or 150 chapter 
   (kept per browser; music always plays at 1.0x). A queue of an audiobook is never shuffled.
 - **quality:** with `auto` a book is transcoded to opus 64k on mobile data (music: 128k).
 - **genres:** ID3 tags of audiobooks rarely hold a genre ("Speech", "Hörbuch", a music genre by mistake), so the
-  server works it out after every scan, from the index alone: first a few known series, then the genre tags and the
+  server works it out after every scan, from the index alone: first a few known series (built-in series and keyword
+  cues are geared primarily toward German audiobooks), then the genre tags and the
   `[ZS]` genre, the series or author name ("Captain Future" → Sci-Fi), the majority of the other books of the
   series, a word in the title, and last the iTunes genre. Words that also occur in ordinary titles ("Wissen",
   "Gesellschaft") only count in genre tags. The genre stored before is never a source, so a wrong one does not
@@ -450,6 +457,7 @@ there (they then win over the variable).
 | `PAFS_SCAN_MAX_FILES_PER_SEC` | `0` | tag reads per second, `0` = unlimited (protects weak shares) |
 | `PAFS_SCAN_IO_TIMEOUT` / `PAFS_SCAN_MAX_HUNG` | `1m` / `5` | per-access time limit; stop after this many timeouts |
 | `PAFS_SCAN_BATCH_SIZE` | `1000` | tracks per database transaction |
+| `PAFS_SCAN_PREFETCH` | `true` | prefetch tag regions into a local sparse copy to reduce small reads on network shares |
 | `PAFS_HIDE_DIRS` | see above | regex of dirs to hide |
 | `PAFS_FOLLOW_SYMLINKS` | `false` | follow symlinks (junctions are always followed) |
 | `PAFS_SORT_ARTICLES` | `the,die,der,das,les,la,le` | articles ignored when sorting |
@@ -466,7 +474,7 @@ there (they then win over the variable).
 | `PAFS_FFMPEG` | `ffmpeg` (in `PATH`; in docker `/usr/local/bin/ffmpeg`) | ffmpeg for transcoding (needs libopus, libmp3lame) |
 | `PAFS_TRANSCODE_MAX` | number of CPUs | ffmpeg processes at the same time |
 | `PAFS_SOURCE_URL` | the official repository | source link in settings → system & statistics |
-| `PAFS_EMBED_URL` / `PAFS_EMBED_PER_SEC` / `PAFS_EMBED_HOURS` / `PAFS_EMBED_EXCERPT` | – / `2` / – / `30s` | ai search |
+| `PAFS_EMBED_URL` / `PAFS_EMBED_PER_SEC` / `PAFS_EMBED_HOURS` / `PAFS_EMBED_EXCERPT` / `PAFS_EMBED_AUTO` | – / `2` / – / `30s` / `false` | ai search (`EMBED_AUTO`: run automatically during `EMBED_HOURS`) |
 | `PAFS_CAST` | `true` | casting to Cast and DLNA devices |
 | `PAFS_CAST_UPNP` | `true` | also look for UPnP / DLNA renderers (Kodi, HEOS, TVs) |
 | `PAFS_CAST_BASE_URL` | the server's LAN address | URL the devices fetch the audio from, e.g. `http://192.168.1.10:8080` |
