@@ -1,6 +1,6 @@
 # plain.audio.fs – architecture
 
-Design notes for contributors. User documentation: [README](../README.md).
+Design notes for contributors. User documentation: [manual](manual.md).
 
 ## principles
 
@@ -284,7 +284,7 @@ could follow). Measured: 0.69 s per track on 6 threads, 80 ms read, ~1 MB per tr
 ```
 plainaudiofs/
 ├── README.md · VERSION · Dockerfile · docker-compose.yml · .env.example
-├── docs/architecture.md
+├── docs/                         # manual, development, architecture, workflow, releases/
 ├── backend/
 │   ├── cmd/pafs/main.go          # serve | scan | migrate | reparse | embed | useradd | healthcheck | version
 │   └── internal/ api · auth · cast · config · db (migrations/) · embed · fsx · normalize · release · scanner · version · web
