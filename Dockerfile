@@ -2,7 +2,7 @@
 # plain.audio.fs – one static binary (pafs) with the web UI embedded, plus a static ffmpeg for transcoding.
 
 # 1) frontend (React/Vite) -> backend/internal/web/dist
-FROM node:24-alpine AS web
+FROM node:26-alpine AS web
 WORKDIR /src/frontend
 COPY VERSION /src/VERSION
 COPY frontend/package.json frontend/package-lock.json ./
