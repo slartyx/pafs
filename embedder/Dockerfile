@@ -6,14 +6,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /app/
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 \
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.16.0 \
  && pip install --no-cache-dir -r /app/requirements.txt
 
+# the revision is pinned: another one could give other vectors than those already stored
 ARG MODEL_ID=laion/larger_clap_music_and_speech
+ARG MODEL_REVISION=195c3a3e68faebb3e2088b9a79e79b43ddbda76b
 ENV MODEL_ID=$MODEL_ID MODEL_DIR=/models/clap HF_HUB_DISABLE_TELEMETRY=1
-RUN python -c "import os; from transformers import ClapModel, ClapProcessor; \
-d=os.environ['MODEL_DIR']; m=os.environ['MODEL_ID']; \
-ClapProcessor.from_pretrained(m).save_pretrained(d); ClapModel.from_pretrained(m).save_pretrained(d)" \
+RUN MODEL_REVISION=$MODEL_REVISION python -c "import os; from transformers import ClapModel, ClapProcessor; \
+d=os.environ['MODEL_DIR']; m=os.environ['MODEL_ID']; r=os.environ['MODEL_REVISION']; \
+ClapProcessor.from_pretrained(m, revision=r).save_pretrained(d); ClapModel.from_pretrained(m, revision=r).save_pretrained(d)" \
  && rm -rf /root/.cache/huggingface \
  && chmod -R a+rX /models
 
