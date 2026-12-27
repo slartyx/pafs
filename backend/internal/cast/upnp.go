@@ -593,11 +593,11 @@ func (r *upnpRenderer) SetNext(ctx context.Context, curKey string, next []Item) 
 
 // Rejoin: the renderer still names what it plays.
 func (r *upnpRenderer) Rejoin(ctx context.Context, items []Item, at int) error {
-	ti, err := r.avt(ctx, "GetTransportInfo")
+	pi, err := r.avt(ctx, "GetPositionInfo") // first, as in poll
 	if err != nil {
 		return err
 	}
-	pi, err := r.avt(ctx, "GetPositionInfo")
+	ti, err := r.avt(ctx, "GetTransportInfo")
 	if err != nil {
 		return err
 	}
@@ -733,10 +733,12 @@ func (r *upnpRenderer) poll() (Event, bool) {
 	r.mu.Lock()
 	gen := r.gen
 	r.mu.Unlock()
-	ti, err := r.avt(ctx, "GetTransportInfo")
-	var pi map[string]string
+	// the position first: a track that ends between the two answers then counts as stopped where it
+	// was. The other way round it would be playing at 0:00, and the stop looks like one on the device.
+	pi, err := r.avt(ctx, "GetPositionInfo")
+	var ti map[string]string
 	if err == nil {
-		pi, err = r.avt(ctx, "GetPositionInfo")
+		ti, err = r.avt(ctx, "GetTransportInfo")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
