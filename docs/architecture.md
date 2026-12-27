@@ -37,7 +37,7 @@ Design notes for contributors. User documentation: [README](../README.md).
   only with `PAFS_FOLLOW_SYMLINKS`. A broken junction is a read error, so nothing below it is swept.
 - **release names:** `Artist-Title-(CAT123)-WEB-2024-GROUP` → artist, title, catalog number (parentheses or an
   `ABC123` token), source (`WEB`, `CD`, `VINYL`, `CDM`, counted forms like `3CD`), year (also `(1998)`, `199x`,
-  `CD1996`), group (also `INT-DDZ`). Fallbacks for artists with a dash, `Artist_-_Title`, dotted names.
+  `CD1996`), group (also `INT-GRP`). Fallbacks for artists with a dash, `Artist_-_Title`, dotted names.
 - **label** (first source wins):
   1. label library → first-level dir `Name_(CODE)` → label `Name`, code `CODE` (a trailing `_CLOSED` is dropped)
   2. a subdir `[..] - ( Label - X ) - [..]`

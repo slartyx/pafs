@@ -57,7 +57,7 @@ release(join(labels, "Ninja_Tune_(ZEN)", "Bonobo-Migration-(ZEN195)-WEB-2017-GRP
 release(join(labels, "Ninja_Tune_(ZEN)", "Some_Artist-Double_Album-(ZEN200)-2CD-2019-GRP"), {
   artist: "Some Artist", album: "Double Album", year: 2019, discs: 2, tracks: ["Opening", "Middle", "Closing"],
 });
-release(join(labels, "Superordinate_Dub_Waves_(SUPDUB)", "Franky_Carbon-e_and_NaeTek-Title-(SUPDUB893)-WEB-2024-PTC"), {
+release(join(labels, "Superordinate_Dub_Waves_(SUPDUB)", "Franky_Carbon-e_and_NaeTek-Title-(SUPDUB893)-WEB-2024-GRP"), {
   artist: "Franky Carbon-e & NaeTek", album: "Title", year: 2024, flac: true, tracks: ["Dub One", "Dub Two", "Dub Three"],
 });
 release(join(labels, "Kompakt_(KOM)", "Björk-Homogénic-(TPLP71)-CD-1997-GRP"), {

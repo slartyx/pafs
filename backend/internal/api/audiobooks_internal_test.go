@@ -149,19 +149,19 @@ func TestBookSeries(t *testing.T) {
 			"Hui Buh Neue Welt", "huibuhneuewelt",
 		},
 		{
-			"Insel-Krimi-F03_Eisenhut_Und_Sylter_Spitze-Audiobook-DE-2018-VOiCE",
+			"Insel-Krimi-F03_Eisenhut_Und_Sylter_Spitze-Audiobook-DE-2018-GRP",
 			"Insel-Krimi",
 			"F03 Eisenhut Und Sylter Spitze",
 			"Insel-Krimi", "inselkrimi",
 		},
 		{
-			"BLITZ_Hoerbuecher_-_Zwischen_Apachen_und_Comanchen-Audiobook-WEB-DE-2020-AUDiAL",
+			"BLITZ_Hoerbuecher_-_Zwischen_Apachen_und_Comanchen-Audiobook-WEB-DE-2020-GRP",
 			"BLITZ Hörbücher",
 			"Zwischen Apachen und Comanchen",
 			"BLITZ Hörbücher", "blitzhoerbuecher",
 		},
 		{
-			"Mark_Dawson-Der_Dschungel-ABOOK-DE-WEB-2026-FLUiD",
+			"Mark_Dawson-Der_Dschungel-ABOOK-DE-WEB-2026-GRP",
 			"Mark Dawson Thriller, Krimi und Thriller Hörbücher, Hörbuch Bestseller",
 			"Der Dschungel",
 			"Mark Dawson", "markdawson",

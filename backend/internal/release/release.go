@@ -87,7 +87,7 @@ func Parse(name string) Info {
 	}
 	r.Artist, r.Title = pretty(tok[0]), pretty(tok[1])
 	// the year sits before the group (…-2024-GRP), at the end (…-2024), or before a source/INT
-	// and the group (…-2013-14CDS-JUST, …-1997-INT-DDZ)
+	// and the group (…-2013-14CDS-GRP, …-1997-INT-GRP)
 	n := len(tok)
 	yi := n
 	for _, i := range []int{n - 2, n - 1, n - 3} {
@@ -109,7 +109,7 @@ func Parse(name string) Info {
 		if s := source(tok[n-2]); s != "" {
 			r.Source, r.Group = s, tok[n-1]
 		} else {
-			r.Group = tok[n-2] + "-" + tok[n-1] // INT-DDZ
+			r.Group = tok[n-2] + "-" + tok[n-1] // INT-GRP
 		}
 	}
 	ci := -1
@@ -142,7 +142,7 @@ func Parse(name string) Info {
 			}
 		}
 	}
-	// still none: maybe at the end of the title token, VA_-_Milkshake_EP_2_(MB011.2)-Vinyl-2008-TR
+	// still none: maybe at the end of the title token, VA_-_Sample_EP_2_(CAT011.2)-Vinyl-2008-GRP
 	inTitle := ""
 	if ci < 0 {
 		for i := 1; i < yi && i < len(tok); i++ {

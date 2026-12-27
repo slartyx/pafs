@@ -155,9 +155,9 @@ func TestArtistLibrary(t *testing.T) {
 	e.json("POST", "/api/auth/login", map[string]string{"username": "tester", "password": "tester-password"}, 200, nil)
 	art := filepath.Join(e.root, "art")
 	doors := filepath.Join(art, "The_Doors")
-	write(t, filepath.Join(doors, "The_Doors-Live_In_Boston_1970-3CD-2007-SAW", "CD1", "101-the_doors-intro.mp3"), randomBytes(8<<10))
-	write(t, filepath.Join(doors, "The_Doors-Live_In_Boston_1970-3CD-2007-SAW", "CD2", "201-the_doors-outro.mp3"), randomBytes(8<<10))
-	strange := filepath.Join(doors, "The_Doors-Strange_Days-(Deluxe_Edition)-2007-EON")
+	write(t, filepath.Join(doors, "The_Doors-Live_In_Boston_1970-3CD-2007-GRP", "CD1", "101-the_doors-intro.mp3"), randomBytes(8<<10))
+	write(t, filepath.Join(doors, "The_Doors-Live_In_Boston_1970-3CD-2007-GRP", "CD2", "201-the_doors-outro.mp3"), randomBytes(8<<10))
+	strange := filepath.Join(doors, "The_Doors-Strange_Days-(Deluxe_Edition)-2007-GRP")
 	write(t, filepath.Join(strange, "01-the_doors-strange_days.mp3"), randomBytes(8<<10))
 	os.MkdirAll(filepath.Join(strange, "-[100%]-[95.04MB in 15 files with 15 tracks - Psychedelic Rock 2007 201kbps]-[race won by x]-"), 0o755)
 	write(t, filepath.Join(doors, "Ray_Manzarek_and_The_Doors-Odd_Title-WEB-2010-GRP", "01-x.mp3"), randomBytes(8<<10))
@@ -189,8 +189,8 @@ func TestArtistLibrary(t *testing.T) {
 	}
 	got := releases()
 	want := map[string]string{
-		"The_Doors-Live_In_Boston_1970-3CD-2007-SAW":        "The Doors",
-		"The_Doors-Strange_Days-(Deluxe_Edition)-2007-EON":  "The Doors",
+		"The_Doors-Live_In_Boston_1970-3CD-2007-GRP":        "The Doors",
+		"The_Doors-Strange_Days-(Deluxe_Edition)-2007-GRP":  "The Doors",
 		"Ray_Manzarek_and_The_Doors-Odd_Title-WEB-2010-GRP": "The Doors", // grouped under the folder
 		"The_Clash-London_Calling-1979-GRP":                 "The Clash", // _CLOSED is no part of the name
 	}
@@ -205,7 +205,7 @@ func TestArtistLibrary(t *testing.T) {
 	if r := got["Ray_Manzarek_and_The_Doors-Odd_Title-WEB-2010-GRP"]; r.relArtist != "Ray Manzarek and The Doors" {
 		t.Errorf("shown artist: %q", r.relArtist)
 	}
-	if g := got["The_Doors-Strange_Days-(Deluxe_Edition)-2007-EON"].genre; g != "Psychedelic Rock" {
+	if g := got["The_Doors-Strange_Days-(Deluxe_Edition)-2007-GRP"].genre; g != "Psychedelic Rock" {
 		t.Errorf("genre from the zipscript dir: %q", g)
 	}
 	var markers int

@@ -56,7 +56,7 @@ PAFS_LIBRARIES=Labels=/music/labels|labels;Months=/music/mp3;Archive=/music/_arc
 |---|---|
 | `labels/Ninja_Tune_(ZEN)/Bonobo-Migration-(ZEN195)-WEB-2017-GRP/01-….mp3` | `Labels=/music/labels\|labels` – first level are label dirs `Name_(CODE)` |
 | `mp3/2024/2024-09/Artist-Album-WEB-2024-GRP/01-….mp3` | `Months=/music/mp3` |
-| `art/The_Doors/The_Doors-Strange_Days-2007-EON/01-….mp3` | `Artists=/music/art\|artists` – first level are artist dirs |
+| `art/The_Doors/The_Doors-Strange_Days-2007-GRP/01-….mp3` | `Artists=/music/art\|artists` – first level are artist dirs |
 
 With artist dirs, the dir is the artist (grouping under **artists**, spelled like the dir); the release name may
 say more ("Ray Manzarek and The Doors") and is shown that way. A trailing `_CLOSED` (upload lock on the FTP) is
@@ -78,7 +78,7 @@ uid `65532` and only needs **read access** to the music.
 
 - **release** = a dir with audio files; `CD1`/`Disc 2`/… belong to the parent release.
 - **release names** are split into artist, title, catalog number (`(ZEN195)` or `ZEN195`), source (`WEB`, `CD`,
-  `VINYL`, …), year (also `(1998)`, `199x`, `CD1996`) and group (also `INT-DDZ`). Artists with a dash
+  `VINYL`, …), year (also `(1998)`, `199x`, `CD1996`) and group (also `INT-GRP`). Artists with a dash
   (`Franky_Carbon-e_and_NaeTek-Title-(CAT)`) are handled.
 - **label** (first source wins): label dir `Name_(CODE)` → `[ZS] - ( Label - X ) - [ZS]` → NFO line `Label....: X`
   → tag `TPUB`/`LABEL`. Spellings are merged (`Ninja Tune`, `ninja_tune`, `Ninja Tune Records` = one label).
