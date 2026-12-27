@@ -1,2 +1,2 @@
-transformers==4.46.3
+transformers==5.27.1
 numpy==2.1.3
