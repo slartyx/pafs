@@ -105,6 +105,7 @@ type fakeUPnP struct {
 	refusePlay bool
 	refuseNext int  // SetNextAVTransportURI fails so many times
 	down       bool // no answers
+	endsAfter  bool // the track ends right after the next status answer
 	calls      []string
 }
 
@@ -198,6 +199,9 @@ func (f *fakeUPnP) control(w http.ResponseWriter, r *http.Request) {
 	}
 	b.WriteString(`</u:` + action + `Response></s:Body></s:Envelope>`)
 	io.WriteString(w, b.String())
+	if f.endsAfter && (action == "GetTransportInfo" || action == "GetPositionInfo") {
+		f.endsAfter, f.state, f.pos = false, "STOPPED", 0
+	}
 }
 
 // finish: the current track ends. A gapless renderer goes on to the next URI, else it stops.
@@ -316,6 +320,32 @@ func TestUPnPOneAtATime(t *testing.T) {
 	eventually(t, "b loaded", func() bool { s, cur, _, _ := f.get(); return cur == "b" && s == "PLAYING" })
 	eventually(t, "status b", func() bool { return log.last().UID == "b" && log.last().State == "playing" })
 	m.Stop(ctx, dev)
+}
+
+// A poll is two requests: a track that ends between them has ended, it was not stopped on the device.
+func TestUPnPEndsWithinPoll(t *testing.T) {
+	f := newFakeUPnP(t, false, "")
+	var log statusLog
+	m := New(Options{BaseURL: "http://pafs.test:8080", Static: []config.CastDevice{{Name: "tv", Addr: f.srv.URL + "/desc.xml"}}}, &fakeLib{}, log.add, nil)
+	dev := m.Devices()[0].ID
+	ctx := context.Background()
+	q := Queue{Items: []Entry{{"a", 1}, {"b", 2}, {"c", 1}, {"d", 2}, {"e", 1}}, Current: "a", Playing: true}
+	if err := m.SetQueue(ctx, dev, User{ID: 1, Name: "anna"}, q); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Stop(ctx, dev) })
+	for i, uid := range []string{"a", "b", "c", "d"} {
+		eventually(t, uid+" playing", func() bool { return log.last().UID == uid && log.last().State == "playing" })
+		f.mu.Lock()
+		f.pos = 199000
+		f.mu.Unlock()
+		eventually(t, uid+" near its end", func() bool { return log.last().PositionMs >= 199000 })
+		f.mu.Lock()
+		f.endsAfter = true
+		f.mu.Unlock()
+		next := q.Items[i+1].UID
+		eventually(t, next+" loaded", func() bool { s, cur, _, _ := f.get(); return cur == next && s == "PLAYING" })
+	}
 }
 
 func TestUPnPTrackFails(t *testing.T) {
