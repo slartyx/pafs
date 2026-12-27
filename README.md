@@ -1,6 +1,6 @@
 # plain.audio.fs
 
-`v0.7.1` · self-hosted audio streaming for very large MP3/FLAC collections
+`v0.7.2` · self-hosted audio streaming for very large MP3/FLAC collections
 
 plain.audio.fs treats your music the way it is stored: **directories first**. Your folder tree and full release
 names like `Bonobo-Migration-(ZEN195)-WEB-2017-GRP` come first, with an instant player, an optional **cover grid**
