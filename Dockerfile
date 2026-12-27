@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
  && mkdir -p /out/cache
 
 # 3) a static ffmpeg (libopus, libmp3lame) for transcoding: ~80 MB, no shared libraries needed
-FROM mwader/static-ffmpeg:9.0.1 AS ffmpeg
+FROM mwader/static-ffmpeg:9.1-1 AS ffmpeg
 
 # 4) runtime: distroless, no shell, runs as non-root (uid 65532)
 FROM gcr.io/distroless/static-debian12:nonroot
