@@ -1,6 +1,6 @@
 # plain.audio.fs embedder: CLAP (laion/larger_clap_music_and_speech) on the CPU. The model is baked into the
 # image, so the container needs no internet at runtime.
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/*
