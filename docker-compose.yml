@@ -1,0 +1,131 @@
+# plain.audio.fs – copy .env.example to .env, adjust it, then: docker compose up -d
+services:
+  db:
+    # postgres:17-alpine + pgvector (ai search); see db/Dockerfile
+    build: ./db
+    image: plainaudiofs-postgres:17-pgvector
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pafs
+      POSTGRES_PASSWORD: ${PAFS_DB_PASSWORD:?set PAFS_DB_PASSWORD in .env}
+      POSTGRES_DB: plainaudiofs
+    # tuned for ~1 million tracks: the trigram indexes (~0.5-1 GB) should stay in memory
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PAFS_PG_SHARED_BUFFERS:-1GB}
+      - -c
+      - effective_cache_size=${PAFS_PG_EFFECTIVE_CACHE:-3GB}
+      - -c
+      - work_mem=32MB
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - max_wal_size=4GB
+    shm_size: 512mb
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pafs -d plainaudiofs"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  app:
+    build: .
+    image: plainaudiofs:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${PAFS_PORT:-8080}:8080"
+    environment:
+      PAFS_DATABASE_URL: postgres://pafs:${PAFS_DB_PASSWORD}@db:5432/plainaudiofs?sslmode=disable
+      # first start only: libraries to create; afterwards they are managed in settings > libraries
+      PAFS_LIBRARIES: ${PAFS_LIBRARIES:-}
+      PAFS_ADMIN_USER: ${PAFS_ADMIN_USER:-admin}
+      PAFS_ADMIN_PASSWORD: ${PAFS_ADMIN_PASSWORD:-}
+      PAFS_AUTH_MODE: ${PAFS_AUTH_MODE:-users}
+      PAFS_SECURE_COOKIES: ${PAFS_SECURE_COOKIES:-false}
+      PAFS_TRUSTED_PROXIES: ${PAFS_TRUSTED_PROXIES:-}
+      PAFS_SCAN_ON_START: ${PAFS_SCAN_ON_START:-quick}
+      PAFS_SCAN_INTERVAL_QUICK: ${PAFS_SCAN_INTERVAL_QUICK:-6h}
+      PAFS_SCAN_INTERVAL_FULL: ${PAFS_SCAN_INTERVAL_FULL:-0}
+      PAFS_SCAN_DIR_CONCURRENCY: ${PAFS_SCAN_DIR_CONCURRENCY:-16}
+      PAFS_HIDE_DIRS: ${PAFS_HIDE_DIRS:-}
+      # optional label alias file; mount it below
+      PAFS_LABEL_ALIASES: ${PAFS_LABEL_ALIASES:-}
+      # ai search: http://embedder:8000 with "docker compose --profile ai up -d"; empty = off
+      PAFS_EMBED_URL: ${PAFS_EMBED_URL:-}
+      PAFS_EMBED_PER_SEC: ${PAFS_EMBED_PER_SEC:-2}
+      PAFS_EMBED_HOURS: ${PAFS_EMBED_HOURS:-}
+      # casting (Chromecast, Google Home/Nest, Google TV); discovery needs docker-compose.cast.yml
+      PAFS_CAST: ${PAFS_CAST:-true}
+      PAFS_CAST_UPNP: ${PAFS_CAST_UPNP:-true}
+      PAFS_CAST_BASE_URL: ${PAFS_CAST_BASE_URL:-}
+      PAFS_CAST_DEVICES: ${PAFS_CAST_DEVICES:-}
+      # transcoding (ffmpeg is in the image): ffmpeg processes at the same time; default = CPUs
+      PAFS_TRANSCODE_MAX: ${PAFS_TRANSCODE_MAX:-}
+      # missing covers are looked up on MusicBrainz, Deezer, iTunes, Discogs (artist, album, catalog number are sent)
+      PAFS_COVER_ONLINE: ${PAFS_COVER_ONLINE:-true}
+      PAFS_COVER_DISCOGS_TOKEN: ${PAFS_COVER_DISCOGS_TOKEN:-}
+      # facts about album and artist (MusicBrainz, Wikipedia; Last.fm with a key)
+      PAFS_INFO_ONLINE: ${PAFS_INFO_ONLINE:-true}
+      PAFS_LASTFM_KEY: ${PAFS_LASTFM_KEY:-}
+      # downloads: read rate from the share (MB/s) and the limits per user before a ban
+      PAFS_DOWNLOAD_MB_PER_SEC: ${PAFS_DOWNLOAD_MB_PER_SEC:-10}
+      PAFS_DOWNLOAD_MAX_TRACKS: ${PAFS_DOWNLOAD_MAX_TRACKS:-100}
+      PAFS_DOWNLOAD_MAX_RELEASES: ${PAFS_DOWNLOAD_MAX_RELEASES:-10}
+      PAFS_DOWNLOAD_MAX_GB: ${PAFS_DOWNLOAD_MAX_GB:-20}
+      PAFS_DOWNLOAD_BAN: ${PAFS_DOWNLOAD_BAN:-24h}
+      # link in settings > system & statistics (for forks)
+      PAFS_SOURCE_URL: ${PAFS_SOURCE_URL:-}
+    volumes:
+      # the whole collection, read-only; libraries point at subdirectories of /music
+      - ${PAFS_MUSIC_ROOT:?set PAFS_MUSIC_ROOT in .env}:/music:ro
+      # scaled release covers (the shares are read once per cover)
+      - cache:/cache
+      # more roots can be mounted next to it, e.g.:
+      # - /mnt/nas2/archive:/music/archive:ro
+      # label aliases, with PAFS_LABEL_ALIASES=/config/label-aliases.txt in .env:
+      # - /path/to/label-aliases.txt:/config/label-aliases.txt:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/pafs", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # optional ai search (CLAP on the CPU, ~4 GB image, ~2 GB RAM). Start with:
+  #   docker compose --profile ai up -d     and set PAFS_EMBED_URL=http://embedder:8000 in .env
+  # then analyse the collection: docker compose exec app /pafs embed test (then: embed)
+  embedder:
+    build: ./embedder
+    image: plainaudiofs-embedder:clap
+    profiles: ["ai"]
+    restart: unless-stopped
+    environment:
+      TORCH_THREADS: ${PAFS_EMBED_THREADS:-6}
+    cpus: ${PAFS_EMBED_CPUS:-6}
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  db-data:
+  cache:

@@ -1,0 +1,21 @@
+# plain.audio.fs – casting with automatic device discovery.
+# The app joins the host network, so its mDNS and SSDP questions reach the devices (Chromecast,
+# Google Home / Nest speakers and groups, Google TV; Kodi, HEOS, DLNA TVs) and they can fetch the
+# audio from it:
+#   docker compose -f docker-compose.yml -f docker-compose.cast.yml up -d
+# Without this file casting still works with fixed addresses: PAFS_CAST_DEVICES in .env, plus
+# PAFS_CAST_BASE_URL=http://<host LAN address>:<PAFS_PORT> so the devices can reach pafs.
+services:
+  db:
+    # the app now reaches the database through the host (loopback only)
+    ports:
+      - "127.0.0.1:${PAFS_DB_PORT:-55432}:5432"
+
+  app:
+    network_mode: host
+    ports: !reset []
+    environment:
+      PAFS_DATABASE_URL: postgres://pafs:${PAFS_DB_PASSWORD}@127.0.0.1:${PAFS_DB_PORT:-55432}/plainaudiofs?sslmode=disable
+      PAFS_LISTEN_ADDR: :${PAFS_PORT:-8080}
+      # ai search in host mode: publish the embedder (ports: ["127.0.0.1:8091:8000"]) and set
+      # PAFS_EMBED_URL=http://127.0.0.1:8091 in .env

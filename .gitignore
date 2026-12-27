@@ -1,0 +1,12 @@
+.env
+tmp/
+testmusic/
+node_modules/
+*.exe
+*.tsbuildinfo
+backend/internal/web/dist/*
+!backend/internal/web/dist/index.html
+# private scripts, agent settings and notes for the local setup (IPs, shares, credentials)
+local/
+.claude/
+CLAUDE.local.md

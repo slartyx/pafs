@@ -1,0 +1,11 @@
+**/node_modules
+**/.git
+.env
+tmp
+testmusic
+local
+.claude
+CLAUDE.local.md
+frontend/dist
+backend/internal/web/dist/assets
+*.exe

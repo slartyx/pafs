@@ -1,0 +1,81 @@
+# A tag v<VERSION> (e.g. v0.261021-2), or starting this workflow by hand on a branch (it then
+# creates the tag v<VERSION> on that commit), makes a GitHub release: the web UI is built into the
+# binary, the unit tests run (the integration tests need PostgreSQL and are skipped), and pafs for
+# Windows and Linux is attached. The notes come from docs/releases/<VERSION>.md, else from the commits.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: tag matches VERSION
+        id: version
+        run: |
+          v="$(tr -d '[:space:]' < VERSION)"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${v}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match VERSION ${v}" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" != "tag" ] && git ls-remote --exit-code --tags origin "v${v}" > /dev/null; then
+            echo "v${v} exists already: bump VERSION first" >&2
+            exit 1
+          fi
+          echo "version=${v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: web ui
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: test
+        working-directory: backend
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: build
+        working-directory: backend
+        env:
+          V: ${{ steps.version.outputs.version }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p ../out
+          flags="-s -w -X plainaudiofs/internal/version.Number=${V}"
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$flags" -o "../out/pafs-${V}-windows-amd64.exe" ./cmd/pafs
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$flags" -o "../out/pafs-${V}-linux-amd64" ./cmd/pafs
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$flags" -o "../out/pafs-${V}-linux-arm64" ./cmd/pafs
+          cd ../out && sha256sum * > SHA256SUMS
+
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          notes="docs/releases/${V}.md"
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then set -- "$@" --verify-tag; else set -- "$@" --target "${GITHUB_SHA}"; fi
+          gh release create "v${V}" out/* --title "plain.audio.fs ${V}" "$@"
