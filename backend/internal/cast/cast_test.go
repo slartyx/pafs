@@ -127,12 +127,18 @@ type fakeItem struct {
 	image     string // the first image of the metadata
 }
 
+type fakeMessage struct {
+	conn net.Conn
+	msg  castMessage
+}
+
 type fakeDevice struct {
 	t  *testing.T
 	ln net.Listener
 
 	wmu  sync.Mutex
 	conn net.Conn
+	out  chan fakeMessage // one writer: the messages arrive in the order they were sent
 
 	mu       sync.Mutex
 	launched bool
@@ -171,9 +177,20 @@ func newFakeDevice(t *testing.T) *fakeDevice {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeDevice{t: t, ln: ln, volume: 0.5, state: "IDLE", refuse: map[string]int{}}
-	t.Cleanup(func() { ln.Close() })
+	f := &fakeDevice{t: t, ln: ln, volume: 0.5, state: "IDLE", refuse: map[string]int{}, out: make(chan fakeMessage, 1024)}
+	done := make(chan struct{})
+	t.Cleanup(func() { ln.Close(); close(done) })
 	go f.serve()
+	go func() {
+		for {
+			select {
+			case m := <-f.out:
+				writeFrame(m.conn, m.msg)
+			case <-done:
+				return
+			}
+		}
+	}()
 	return f
 }
 
@@ -197,12 +214,13 @@ func (f *fakeDevice) serve() {
 	}
 }
 
+// send never waits for the network, so f.mu may be held: a status is sent before the state changes again.
 func (f *fakeDevice) send(ns, src string, v map[string]any) {
 	b, _ := json.Marshal(v)
 	f.wmu.Lock()
 	defer f.wmu.Unlock()
 	if f.conn != nil {
-		writeFrame(f.conn, castMessage{source: src, dest: senderID, namespace: ns, payload: string(b)})
+		f.out <- fakeMessage{f.conn, castMessage{source: src, dest: senderID, namespace: ns, payload: string(b)}}
 	}
 }
 
@@ -261,7 +279,7 @@ func (f *fakeDevice) handle(m castMessage) {
 	switch m.namespace {
 	case nsHeartbeat:
 		if typ == "PING" {
-			go f.send(nsHeartbeat, receiverID, map[string]any{"type": "PONG"})
+			f.send(nsHeartbeat, receiverID, map[string]any{"type": "PONG"})
 		}
 	case nsReceiver:
 		switch typ {
@@ -276,11 +294,11 @@ func (f *fakeDevice) handle(m castMessage) {
 			b, _ := json.Marshal(p["volume"])
 			f.volumes = append(f.volumes, string(b))
 		}
-		go f.send(nsReceiver, receiverID, f.receiverStatus(id))
+		f.send(nsReceiver, receiverID, f.receiverStatus(id))
 	case nsMedia:
 		if f.refuse[typ] > 0 {
 			f.refuse[typ]--
-			go f.send(nsMedia, "web-1", map[string]any{"type": "INVALID_REQUEST", "requestId": id, "reason": "REFUSED"})
+			f.send(nsMedia, "web-1", map[string]any{"type": "INVALID_REQUEST", "requestId": id, "reason": "REFUSED"})
 			return
 		}
 		switch typ {
@@ -306,14 +324,14 @@ func (f *fakeDevice) handle(m castMessage) {
 			for _, it := range f.items {
 				ids = append(ids, it.id)
 			}
-			go f.send(nsMedia, "web-1", map[string]any{"type": "QUEUE_ITEM_IDS", "requestId": id, "itemIds": ids})
+			f.send(nsMedia, "web-1", map[string]any{"type": "QUEUE_ITEM_IDS", "requestId": id, "itemIds": ids})
 			return
 		case "QUEUE_GET_ITEMS":
 			list := []any{}
 			for _, it := range f.items {
 				list = append(list, map[string]any{"itemId": it.id, "media": map[string]any{"contentId": it.contentID}})
 			}
-			go f.send(nsMedia, "web-1", map[string]any{"type": "QUEUE_ITEMS", "requestId": id, "items": list})
+			f.send(nsMedia, "web-1", map[string]any{"type": "QUEUE_ITEMS", "requestId": id, "items": list})
 			return
 		case "PAUSE":
 			f.state = "PAUSED"
@@ -321,17 +339,15 @@ func (f *fakeDevice) handle(m castMessage) {
 			f.state = "PLAYING"
 		}
 		if typ == f.mute { // it does what it is told, but the answer is lost
-			go f.send(nsMedia, "web-1", f.mediaStatus(0))
+			f.send(nsMedia, "web-1", f.mediaStatus(0))
 			return
 		}
-		st, delay := f.mediaStatus(id), time.Duration(0)
-		if typ == "QUEUE_LOAD" {
-			delay = f.loadDelay
+		st := f.mediaStatus(id)
+		if typ == "QUEUE_LOAD" && f.loadDelay > 0 {
+			time.AfterFunc(f.loadDelay, func() { f.send(nsMedia, "web-1", st) })
+			return
 		}
-		go func() {
-			time.Sleep(delay)
-			f.send(nsMedia, "web-1", st)
-		}()
+		f.send(nsMedia, "web-1", st)
 	}
 }
 
@@ -367,14 +383,13 @@ func (f *fakeDevice) playing() string {
 // finish: the current item ended, the device moves on (or stops at the end of its queue).
 func (f *fakeDevice) finish() {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.current+1 < len(f.items) {
 		f.current++
 	} else {
 		f.state, f.reason = "IDLE", "FINISHED"
 	}
-	st := f.mediaStatus(0)
-	f.mu.Unlock()
-	f.send(nsMedia, "web-1", st)
+	f.send(nsMedia, "web-1", f.mediaStatus(0))
 }
 
 func (f *fakeDevice) queue() []string {
