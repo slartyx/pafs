@@ -203,7 +203,9 @@ played and can be opened in the generator again to change its rules.
 (server-sent events, one stream per tab) and keeps the last 1,000. Everyone sees what the others are playing;
 **listen along** plays the same release from the same position. Sharing can be switched off per browser.
 
-**admins** set passwords for other users under settings → users (their sessions end). Settings → **server** lists
+**admins** set passwords for other users under settings → users. A new password – set by an admin or by the user – ends
+everything the old one gave access to: all sessions, the app password of the Subsonic apps (the user sets a new one)
+and the signed links of cast devices (cast again if something was playing). Settings → **server** lists
 every server setting with its value and where it comes from (default, environment, set here; secrets only as
 set / not set). The ones that work without a restart – download limits, cover sources and the Discogs token, the
 facts and the Last.fm key, the scan intervals and brakes – can be changed there: they apply at once (the scan
@@ -358,6 +360,20 @@ the session up again (`connecting to <device>…`); only after 3 minutes without
   network.
 - native Windows install: allow `pafs.exe` inbound UDP in the firewall (mDNS and SSDP answers) and inbound TCP on
   the pafs port (the devices fetch the audio).
+
+### failed logins
+
+Five wrong passwords for one username from one IP within 15 minutes lock that username out from that IP for 5 minutes;
+the web login and the Subsonic apps are counted apart. 50 failures from one IP, whatever the usernames, lock out the
+IP. Every failed login is in the server log with the client IP, also those of the apps (their API answers errors with
+HTTP 200):
+
+```
+time=… level=WARN msg="login failed" ip=203.0.113.7 via=web user=anna
+```
+
+`via` is `web` or `subsonic`. For fail2ban: `failregex = msg="login failed" ip=<HOST> via=`. Behind a reverse proxy set
+`PAFS_TRUSTED_PROXIES`, else the log shows (and the lockout counts) the address of the proxy.
 
 ## ai sound search (optional)
 

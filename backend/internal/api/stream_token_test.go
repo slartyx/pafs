@@ -29,7 +29,7 @@ func TestStreamToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok := signer.Sign(trackID, userID, time.Now().Add(time.Hour))
+	tok := signer.Sign(trackID, auth.TokenOwner{UserID: userID}, time.Now().Add(time.Hour))
 	get := func(path string, hdr map[string]string) *http.Response {
 		t.Helper()
 		resp := e.do("GET", path, nil, hdr) // e.client has no session cookie: not logged in
@@ -55,7 +55,7 @@ func TestStreamToken(t *testing.T) {
 	if r := get(fmt.Sprintf("/api/stream/%d?st=%s", trackID, tok[:len(tok)-2]+"AA"), nil); r.StatusCode != 401 {
 		t.Fatalf("tampered token: %d", r.StatusCode)
 	}
-	if r := get(fmt.Sprintf("/api/stream/%d?st=%s", trackID, signer.Sign(trackID, userID, time.Now().Add(-time.Second))), nil); r.StatusCode != 401 {
+	if r := get(fmt.Sprintf("/api/stream/%d?st=%s", trackID, signer.Sign(trackID, auth.TokenOwner{UserID: userID}, time.Now().Add(-time.Second))), nil); r.StatusCode != 401 {
 		t.Fatalf("expired token: %d", r.StatusCode)
 	}
 	if _, err := e.pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID); err != nil {
@@ -86,7 +86,7 @@ func TestCoverToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok := signer.SignCover(rel, userID, time.Now().Add(time.Hour))
+	tok := signer.SignCover(rel, auth.TokenOwner{UserID: userID}, time.Now().Add(time.Hour))
 	get := func(path string) *http.Response {
 		t.Helper()
 		resp := e.do("GET", path, nil, nil) // not logged in
@@ -106,7 +106,7 @@ func TestCoverToken(t *testing.T) {
 		t.Fatalf("cover token for another release: %d", r.StatusCode)
 	}
 	// a stream token for a track with the same number does not open the cover, and the other way round
-	if r := get(fmt.Sprintf("/api/folders/%d/cover?st=%s", rel, signer.Sign(rel, userID, time.Now().Add(time.Hour)))); r.StatusCode != 401 {
+	if r := get(fmt.Sprintf("/api/folders/%d/cover?st=%s", rel, signer.Sign(rel, auth.TokenOwner{UserID: userID}, time.Now().Add(time.Hour)))); r.StatusCode != 401 {
 		t.Fatalf("stream token on a cover: %d", r.StatusCode)
 	}
 	if r := get(fmt.Sprintf("/api/stream/%d?st=%s", rel, tok)); r.StatusCode != 401 {

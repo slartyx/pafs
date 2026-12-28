@@ -31,7 +31,7 @@ func (s *Server) coverAuth(h http.HandlerFunc) http.HandlerFunc {
 	return s.tokenAuth(h, (*auth.StreamSigner).VerifyCover)
 }
 
-func (s *Server) tokenAuth(h http.HandlerFunc, verify func(*auth.StreamSigner, string, int64, time.Time) (int64, error)) http.HandlerFunc {
+func (s *Server) tokenAuth(h http.HandlerFunc, verify func(*auth.StreamSigner, string, int64, time.Time) (auth.TokenOwner, error)) http.HandlerFunc {
 	cookie := s.user(h)
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := r.URL.Query().Get("st")
@@ -49,18 +49,18 @@ func (s *Server) tokenAuth(h http.HandlerFunc, verify func(*auth.StreamSigner, s
 			serverError(w, r, err)
 			return
 		}
-		uid, err := verify(signer, tok, id, time.Now())
+		owner, err := verify(signer, tok, id, time.Now())
 		if err != nil {
 			fail(w, http.StatusUnauthorized, err.Error())
 			return
 		}
-		u, err := s.auth.UserByID(r.Context(), uid)
+		u, err := s.auth.TokenUser(r.Context(), owner)
 		if err != nil {
 			serverError(w, r, err)
 			return
 		}
 		if u.ID == 0 {
-			fail(w, http.StatusUnauthorized, "user no longer exists")
+			fail(w, http.StatusUnauthorized, "link no longer valid")
 			return
 		}
 		// no cookies involved, so any origin may read it (custom Cast receivers fetch with CORS)
@@ -72,22 +72,28 @@ func (s *Server) tokenAuth(h http.HandlerFunc, verify func(*auth.StreamSigner, s
 // streamTokenTTL: devices request ranges again when seeking or after a long pause.
 const streamTokenTTL = 24 * time.Hour
 
-// streamPath is the URL path a cast device fetches trackID with, on behalf of userID.
-func (s *Server) streamPath(ctx context.Context, trackID, userID int64) (string, error) {
-	signer, err := s.auth.StreamSigner(ctx)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("/api/stream/%d?st=%s", trackID, signer.Sign(trackID, userID, time.Now().Add(streamTokenTTL))), nil
+// linkSigner signs the URL paths cast devices fetch tracks and covers with, on behalf of one user.
+type linkSigner struct {
+	signer *auth.StreamSigner
+	owner  auth.TokenOwner
 }
 
-// castCoverPath is the URL path a cast device fetches the cover of the release folderID with.
-func (s *Server) castCoverPath(ctx context.Context, folderID, userID int64) (string, error) {
+func (s *Server) linkSigner(ctx context.Context, userID int64) (linkSigner, error) {
 	signer, err := s.auth.StreamSigner(ctx)
 	if err != nil {
-		return "", err
+		return linkSigner{}, err
 	}
-	return fmt.Sprintf("/api/folders/%d/cover?st=%s", folderID, signer.SignCover(folderID, userID, time.Now().Add(streamTokenTTL))), nil
+	owner, err := s.auth.TokenOwner(ctx, userID)
+	return linkSigner{signer, owner}, err
+}
+
+func (l linkSigner) stream(trackID int64) string {
+	return fmt.Sprintf("/api/stream/%d?st=%s", trackID, l.signer.Sign(trackID, l.owner, time.Now().Add(streamTokenTTL)))
+}
+
+// cover is the path of the cover of the release folderID.
+func (l linkSigner) cover(folderID int64) string {
+	return fmt.Sprintf("/api/folders/%d/cover?st=%s", folderID, l.signer.SignCover(folderID, l.owner, time.Now().Add(streamTokenTTL)))
 }
 
 // stream serves an audio file with Range support (206 Partial Content, If-Range, HEAD) so
