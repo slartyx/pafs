@@ -49,11 +49,19 @@ func (l castLibrary) Tracks(ctx context.Context, ids []int64) (map[int64]cast.Tr
 }
 
 func (l castLibrary) StreamPath(ctx context.Context, trackID, userID int64) (string, error) {
-	return l.s.streamPath(ctx, trackID, userID)
+	links, err := l.s.linkSigner(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	return links.stream(trackID), nil
 }
 
 func (l castLibrary) CoverPath(ctx context.Context, folderID, userID int64) (string, error) {
-	return l.s.castCoverPath(ctx, folderID, userID)
+	links, err := l.s.linkSigner(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	return links.cover(folderID), nil
 }
 
 func (l castLibrary) RecordPlay(ctx context.Context, userID, trackID int64) {
@@ -274,7 +282,11 @@ func (s *Server) castLinks(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, err)
 		return
 	}
-	u := currentUser(r)
+	links, err := s.linkSigner(r.Context(), currentUser(r).ID)
+	if err != nil {
+		serverError(w, r, err)
+		return
+	}
 	out := make([]castLink, 0, len(req.Tracks))
 	for _, id := range req.Tracks {
 		t, ok := tracks[id]
@@ -285,15 +297,9 @@ func (s *Server) castLinks(w http.ResponseWriter, r *http.Request) {
 		if t.Format == "flac" {
 			l.ContentType = "audio/flac"
 		}
-		if l.URL, err = s.streamPath(r.Context(), id, u.ID); err != nil {
-			serverError(w, r, err)
-			return
-		}
+		l.URL = links.stream(id)
 		if t.CoverID != 0 {
-			if l.Cover, err = s.castCoverPath(r.Context(), t.CoverID, u.ID); err != nil {
-				serverError(w, r, err)
-				return
-			}
+			l.Cover = links.cover(t.CoverID)
 		}
 		out = append(out, l)
 	}

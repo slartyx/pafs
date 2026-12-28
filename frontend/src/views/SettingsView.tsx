@@ -53,6 +53,7 @@ function Section({ id, title, summary, defaultOpen = false, children }: { id: st
 export function SettingsView() {
   const user = useAppStore((s) => s.user);
   const theme = useAppStore((s) => s.theme);
+  const [pwChanges, setPwChanges] = useState(0); // a new password removes the app password: load it again
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <PageTitle sub={user ? `${user.username}${user.isAdmin ? " · admin" : ""}` : undefined}>settings</PageTitle>
@@ -76,8 +77,8 @@ export function SettingsView() {
           </Section>
         )}
         {user?.isAdmin && user.authMode !== "none" && <UsersSection me={user} />}
-        {user && user.authMode !== "none" && <PasswordSection />}
-        {user && <SubsonicSection username={user.username} />}
+        {user && user.authMode !== "none" && <PasswordSection onChanged={() => setPwChanges((n) => n + 1)} />}
+        {user && <SubsonicSection key={pwChanges} username={user.username} />}
         <Section id="system" title="system & statistics">
           <SystemSection />
         </Section>
@@ -757,7 +758,7 @@ function UsersSection({ me }: { me: User }) {
   );
 }
 
-/** Admin sets a new password for another user; their sessions end (they log in again). */
+/** Admin sets a new password for another user; sessions, app password and cast links end. */
 function SetPassword({ user, onDone }: { user: User; onDone: () => void }) {
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
@@ -772,7 +773,7 @@ function SetPassword({ user, onDone }: { user: User; onDone: () => void }) {
         setBusy(true);
         try {
           await api.updateUser(user.id, { password: pw });
-          notify(`password of ${user.username} changed – all sessions ended`);
+          notify(`password of ${user.username} changed – sessions, app password and cast links ended`);
           onDone();
         } catch (err) {
           notify((err as Error).message);
@@ -891,7 +892,7 @@ function SubsonicSection({ username }: { username: string }) {
   );
 }
 
-function PasswordSection() {
+function PasswordSection({ onChanged }: { onChanged: () => void }) {
   const [cur, setCur] = useState("");
   const [next, setNext] = useState("");
   const notify = useAppStore((s) => s.notify);
@@ -905,7 +906,8 @@ function PasswordSection() {
             await api.changePassword(cur, next);
             setCur("");
             setNext("");
-            notify("password changed");
+            notify("password changed – other sessions, app password and cast links ended");
+            onChanged();
           } catch (err) {
             notify(err instanceof ApiError ? err.message : "error");
           }

@@ -56,17 +56,30 @@ const (
 	argonKeyLen  = 32
 )
 
+// hashSlots limits the password hashes computed at the same time: each takes argonMemory (19 MiB),
+// so a flood of logins cannot exhaust the memory.
+var hashSlots = make(chan struct{}, 4)
+
 func HashPassword(pw string) (string, error) {
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
+	hashSlots <- struct{}{}
+	defer func() { <-hashSlots }()
 	key := argon2.IDKey([]byte(pw), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", argonMemory, argonTime, argonThreads,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
 
 func VerifyPassword(hash, pw string) bool {
+	hashSlots <- struct{}{}
+	defer func() { <-hashSlots }()
+	return verifyHash(hash, pw)
+}
+
+// verifyHash is VerifyPassword for callers that hold a hash slot.
+func verifyHash(hash, pw string) bool {
 	parts := strings.Split(hash, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false
@@ -93,7 +106,7 @@ type Store struct {
 	ttl  time.Duration
 
 	mu       sync.Mutex
-	failures map[string]*failure // by client IP
+	failures map[failKey]*failure
 
 	signerMu sync.Mutex
 	signer   *StreamSigner // stream URL key, loaded on first use
@@ -101,76 +114,134 @@ type Store struct {
 	subsonicAEADv cipher.AEAD
 }
 
+// Failed logins are counted per client IP and username, for the web login and the apps apart: an app
+// that keeps trying an old password locks out neither the user's browser nor the others behind the
+// same IP. A second, higher limit counts all failures of an IP (against trying many usernames).
+const (
+	failWindow  = 15 * time.Minute
+	failLock    = 5 * time.Minute
+	maxFails    = 5  // per IP, username and kind of login
+	maxFailsIP  = 50 // per IP
+	viaWeb      = "web"
+	viaSubsonic = "subsonic"
+)
+
+// failKey: via and name are empty in the entry that counts all failures of an IP.
+type failKey struct{ ip, via, name string }
+
+func loginKey(ip, via, name string) failKey {
+	if len(name) > 64 { // no such user; keeps the map small
+		name = name[:64]
+	}
+	return failKey{ip, via, strings.ToLower(name)}
+}
+
 type failure struct {
 	count int
-	until time.Time
-	last  time.Time
+	since time.Time // of the first failure in the window
+	until time.Time // locked out
 }
 
 func NewStore(pool *pgxpool.Pool, ttl time.Duration) *Store {
-	return &Store{pool: pool, ttl: ttl, failures: map[string]*failure{}}
+	return &Store{pool: pool, ttl: ttl, failures: map[failKey]*failure{}}
 }
 
 func (s *Store) TTL() time.Duration { return s.ttl }
 
-// Login checks the password and creates a session. After 5 failures from one IP within
-// 15 minutes that IP is locked out for 5 minutes.
+// Login checks the password and creates a session. After 5 failures within 15 minutes for one
+// username from one IP (50 for the IP in all) that is locked out for 5 minutes.
 func (s *Store) Login(ctx context.Context, ip, username, pw string) (string, User, error) {
-	if s.throttled(ip) {
+	key := loginKey(ip, viaWeb, strings.TrimSpace(username))
+	if s.throttled(key) {
 		return "", User{}, ErrThrottle
 	}
 	var u User
 	var hash string
 	err := s.pool.QueryRow(ctx, `SELECT `+userCols+`, password_hash FROM users WHERE lower(username) = lower($1)`,
 		strings.TrimSpace(username)).Scan(append(u.dest(), &hash)...)
-	if errors.Is(err, pgx.ErrNoRows) {
-		VerifyPassword(dummyHash, pw)
-		s.fail(ip)
-		return "", User{}, ErrInvalid
-	}
-	if err != nil {
+	unknown := errors.Is(err, pgx.ErrNoRows)
+	if unknown {
+		hash = dummyHash
+	} else if err != nil {
 		return "", User{}, err
 	}
-	if !VerifyPassword(hash, pw) {
-		s.fail(ip)
-		return "", User{}, ErrInvalid
+	if err := s.checkLogin(ctx, key, hash, pw, unknown); err != nil {
+		return "", User{}, err
 	}
-	s.mu.Lock()
-	delete(s.failures, ip)
-	s.mu.Unlock()
 	tok, err := s.NewSession(ctx, u.ID)
 	return tok, u, err
 }
 
-func (s *Store) throttled(ip string) bool {
+// checkLogin compares the password in a hash slot. The lockout is checked again there: of many
+// logins sent at once only the first few get to try a password.
+func (s *Store) checkLogin(ctx context.Context, key failKey, hash, pw string, unknown bool) error {
+	select {
+	case hashSlots <- struct{}{}:
+		defer func() { <-hashSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if s.throttled(key) {
+		return ErrThrottle
+	}
+	if !verifyHash(hash, pw) || unknown {
+		s.fail(key)
+		return ErrInvalid
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	f := s.failures[ip]
-	return f != nil && time.Now().Before(f.until)
+	delete(s.failures, key) // not the count of the IP: one valid account must not reset it
+	s.mu.Unlock()
+	return nil
 }
 
-func (s *Store) fail(ip string) {
+func (s *Store) throttled(key failKey) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	f := s.failures[ip]
-	if f == nil || now.Sub(f.last) > 15*time.Minute {
-		f = &failure{}
-		s.failures[ip] = f
-	}
-	f.count++
-	f.last = now
-	if f.count >= 5 {
-		f.until = now.Add(5 * time.Minute)
-		f.count = 0
-	}
-	if len(s.failures) > 10000 { // bounded memory
-		for k, v := range s.failures {
-			if now.Sub(v.last) > 15*time.Minute {
-				delete(s.failures, k)
-			}
+	for _, k := range []failKey{key, {ip: key.ip}} {
+		if f := s.failures[k]; f != nil && now.Before(f.until) {
+			return true
 		}
 	}
+	return false
+}
+
+// fail counts a failed login and logs it with the client IP (for fail2ban, see docs/manual.md: keep
+// message and order). Attempts during a lockout are not logged.
+func (s *Store) fail(key failKey) {
+	s.mu.Lock()
+	user, all := s.countFail(key, maxFails), s.countFail(failKey{ip: key.ip}, maxFailsIP)
+	s.mu.Unlock()
+	slog.Warn("login failed", "ip", key.ip, "via", key.via, "user", key.name)
+	if user {
+		slog.Warn("login locked", "ip", key.ip, "via", key.via, "user", key.name, "for", failLock)
+	}
+	if all {
+		slog.Warn("login locked", "ip", key.ip, "for", failLock)
+	}
+}
+
+// countFail reports whether this failure starts a lockout. s.mu is held.
+func (s *Store) countFail(key failKey, limit int) bool {
+	now := time.Now()
+	f := s.failures[key]
+	if f == nil || now.Sub(f.since) > failWindow {
+		if len(s.failures) > 10000 { // bounded memory
+			for k, v := range s.failures {
+				if now.Sub(v.since) > failWindow && now.After(v.until) {
+					delete(s.failures, k)
+				}
+			}
+		}
+		f = &failure{since: now}
+		s.failures[key] = f
+	}
+	f.count++
+	if f.count < limit {
+		return false
+	}
+	f.count, f.since, f.until = 0, now, now.Add(failLock)
+	return true
 }
 
 func (s *Store) NewSession(ctx context.Context, userID int64) (string, error) {
@@ -252,6 +323,8 @@ func (s *Store) CreateUser(ctx context.Context, username, pw string, admin bool)
 	return u, err
 }
 
+// SetPassword sets a new password and ends all access the old one gave: the sessions, the app
+// password of the Subsonic apps and the signed links of cast devices.
 func (s *Store) SetPassword(ctx context.Context, userID int64, pw string) error {
 	if len(pw) < 8 {
 		return errors.New("password must be at least 8 characters")
@@ -261,12 +334,15 @@ func (s *Store) SetPassword(ctx context.Context, userID int64, pw string) error 
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, userID, hash)
+		tag, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, token_epoch = token_epoch + 1 WHERE id = $1`, userID, hash)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
 			return ErrNoUser
+		}
+		if _, err = tx.Exec(ctx, `DELETE FROM subsonic_keys WHERE user_id = $1`, userID); err != nil {
+			return err
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, userID)
 		return err

@@ -130,13 +130,14 @@ func (s *Store) SubsonicInfo(ctx context.Context, userID int64) (created, lastUs
 }
 
 // SubsonicLogin checks the credentials of a Subsonic request: the username with the app password
-// as token + salt or in clear (p=, also enc:<hex>). Failures count towards the same lockout as the
-// login.
+// as token + salt or in clear (p=, also enc:<hex>). Failures lock out like those of the web login,
+// counted apart from it.
 func (s *Store) SubsonicLogin(ctx context.Context, ip string, c SubsonicCreds) (User, error) {
 	if c.APIKey != "" {
 		return User{}, ErrSubsonicAPIKey
 	}
-	if s.throttled(ip) {
+	key := loginKey(ip, viaSubsonic, strings.TrimSpace(c.User))
+	if s.throttled(key) {
 		return User{}, ErrThrottle
 	}
 	var u User
@@ -148,7 +149,7 @@ func (s *Store) SubsonicLogin(ctx context.Context, ip string, c SubsonicCreds) (
 		JOIN subsonic_keys k ON k.user_id = u.id WHERE lower(u.username) = lower($1)`, strings.TrimSpace(c.User)).
 		Scan(append(u.dest(), &sealed)...)
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.fail(ip)
+		s.fail(key)
 		return User{}, ErrSubsonicBadAuth
 	}
 	if err != nil {
@@ -167,7 +168,7 @@ func (s *Store) SubsonicLogin(ctx context.Context, ip string, c SubsonicCreds) (
 		return User{}, err
 	}
 	if !subsonicMatch(string(pw), c) {
-		s.fail(ip)
+		s.fail(key)
 		return User{}, ErrSubsonicBadAuth
 	}
 	s.subsonicUsed(ctx, u.ID)

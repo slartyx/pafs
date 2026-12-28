@@ -74,7 +74,7 @@ The schema is defined by the migrations in [`backend/internal/db/migrations`](..
 | `folders` | the dir tree: path (relative, `COLLATE "C"`), name, natural `sort_name`, `search_text`, counters (`child_count`, `dir_count`, `track_count`), release fields (`is_release`, `is_disc`, `rel_*`, `catno`, `genre`, `genre_hint`, `artist_id`, `label_id`, `label_source`, `artist_source`, `lang`), `seen_scan` for mark & sweep |
 | `tracks` | one row per audio file: `folder_id`, `root_idx`, filename, size, mtime, format, tags, `sort_key`, `search_text` |
 | `artists`, `labels` | deduplicated names with `name_key`, `sort_name`, `search_text`, release counts |
-| `users`, `sessions` | argon2id hashes; sessions keyed by sha256 of the cookie token; `users.prefs` (jsonb): theme, last dark theme, start quality for new browsers |
+| `users`, `sessions` | argon2id hashes; `users.token_epoch` is part of the signed links, a new password raises it; sessions keyed by sha256 of the cookie token; `users.prefs` (jsonb): theme, last dark theme, start quality for new browsers |
 | `fav_folders`, `fav_tracks`, `fav_artists` | per-user favorites |
 | `plays` | listening history (music only) |
 | `audiobook_series_genres` | the genre an admin set by hand for an audiobook series (by series key) |
@@ -151,7 +151,7 @@ scanner with the release counts). Each order is its own keyset (`internal/api/so
 
 `/rest/<method>[.view]` is the Subsonic / OpenSubsonic API (`internal/api/subsonic.go`, XML or `f=json`, also
 as form posts): ids are `d<folder>` (a release is also its album), `t<track>`, `a<artist>`, `p<playlist>`; login with the app password the user set (`subsonic_keys`,
-sealed with the server key `subsonic_key`; token + salt or `p=`; no API keys), failures share the login lockout. Implemented: `ping`, `getLicense`, `getOpenSubsonicExtensions`, `getUser`, `getMusicFolders`, `getIndexes`,
+sealed with the server key `subsonic_key`; token + salt or `p=`; no API keys), failures lock out like the login, counted apart. Implemented: `ping`, `getLicense`, `getOpenSubsonicExtensions`, `getUser`, `getMusicFolders`, `getIndexes`,
 `getMusicDirectory`, `stream` / `download` (through the stream handler; `maxBitRate` / `format` pick a profile),
 `getCoverArt`, `scrobble`, `getRandomSongs` (generator), `getScanStatus`; in `subsonic_lib.go` `getArtists`,
 `getArtist`, `getAlbum`, `getSong`, `getAlbumList[2]`, `getGenres`, `getSongsByGenre`, `search2/3` (an empty query
