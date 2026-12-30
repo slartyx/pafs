@@ -55,6 +55,7 @@ type Config struct {
 	IOTimeout         time.Duration  // a file or folder access that takes longer is skipped
 	MaxHung           int            // the scan stops after this many timeouts (share not responding)
 	TrustedProxies    []netip.Prefix // reverse proxies whose X-Forwarded-For is believed
+	AllowedHosts      []string       // host names accepted with AUTH_MODE=none besides addresses and local names
 	CacheDir          string         // local cache (scaled covers), so the shares are read once per cover
 	CoverSources      []string       // online cover search when the release has none, in this order (empty = off)
 	CoverMBURL        string         // MusicBrainz base URL (tests point these elsewhere)
@@ -216,6 +217,11 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf(Prefix+"TRUSTED_PROXIES: %q is no IP or CIDR", p)
 		}
 		c.TrustedProxies = append(c.TrustedProxies, pref.Masked())
+	}
+	for _, h := range strings.Split(getenv("ALLOWED_HOSTS"), ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			c.AllowedHosts = append(c.AllowedHosts, h)
+		}
 	}
 	if c.Libraries, err = ParseLibraries(getenv("LIBRARIES"), c.MusicDir); err != nil {
 		return nil, err

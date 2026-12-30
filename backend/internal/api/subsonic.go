@@ -413,11 +413,14 @@ func (s *Server) ssKeepAnswer(r *http.Request, ext string, body []byte) {
 	}
 	slog.Info("subsonic answer", "method", method, "format", ext, "bytes", len(body), "app", r.Form.Get("c"))
 	dir := filepath.Join(s.cfg.CacheDir, "subsonic-log")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		slog.Warn("subsonic log", "err", err)
 		return
 	}
-	if err := os.WriteFile(filepath.Join(dir, method+"."+ext), body, 0o644); err != nil {
+	file := filepath.Join(dir, method+"."+ext)
+	os.Chmod(dir, 0o700) // both may be there already, readable for all by older versions
+	os.Chmod(file, 0o600)
+	if err := os.WriteFile(file, body, 0o600); err != nil {
 		slog.Warn("subsonic log", "err", err)
 	}
 }
@@ -898,6 +901,10 @@ func (s *Server) setSubsonicPassword(w http.ResponseWriter, r *http.Request) {
 	err := s.auth.SetSubsonicPassword(r.Context(), currentUser(r).ID, req.Password)
 	if errors.Is(err, auth.ErrSubsonicPassword) || errors.Is(err, auth.ErrSubsonicSamePasswd) {
 		fail(w, 400, err.Error())
+		return
+	}
+	if errors.Is(err, auth.ErrSubsonicTries) {
+		fail(w, http.StatusTooManyRequests, err.Error())
 		return
 	}
 	if err != nil {

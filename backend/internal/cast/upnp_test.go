@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +18,8 @@ import (
 func TestSSDPLocation(t *testing.T) {
 	ok := "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: http://192.168.1.60:60006/upnp/desc/aios_device/aios_device.xml\r\n" +
 		"ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\nUSN: uuid:abc::urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
-	if loc := ssdpLocation([]byte(ok)); loc != "http://192.168.1.60:60006/upnp/desc/aios_device/aios_device.xml" {
+	from := netip.MustParseAddr("192.168.1.60")
+	if loc := ssdpLocation([]byte(ok), netip.MustParseAddr("::ffff:192.168.1.60")); loc != "http://192.168.1.60:60006/upnp/desc/aios_device/aios_device.xml" {
 		t.Fatalf("got %q", loc)
 	}
 	for _, bad := range []string{
@@ -25,8 +27,10 @@ func TestSSDPLocation(t *testing.T) {
 		strings.Replace(ok, "http://192", "file://192", 1),
 		"NOTIFY * HTTP/1.1\r\n\r\n",
 		"garbage",
+		strings.Replace(ok, "192.168.1.60", "127.0.0.1", 1), // not the device that answered
+		strings.Replace(ok, "192.168.1.60", "nas.lan", 1),
 	} {
-		if loc := ssdpLocation([]byte(bad)); loc != "" {
+		if loc := ssdpLocation([]byte(bad), from); loc != "" {
 			t.Errorf("accepted %q", bad)
 		}
 	}
@@ -65,6 +69,33 @@ func TestParseDescription(t *testing.T) {
 	}
 	if _, err := parseDescription("http://x/", []byte(`<root><device><friendlyName>printer</friendlyName></device></root>`)); err == nil {
 		t.Error("a device without AVTransport accepted")
+	}
+	// control only on the device itself
+	for _, c := range [][2]string{
+		{">upnp/control/AVTransport<", ">http://127.0.0.1:8123/api<"},
+		{">upnp/control/AVTransport<", ">file:///etc/passwd<"},
+	} {
+		if info, err := parseDescription("http://192.168.1.61:60006/d.xml", []byte(strings.Replace(denonDescription, c[0], c[1], 1))); err == nil {
+			t.Errorf("accepted control URL %s", info.avt.control)
+		}
+	}
+	info, err = parseDescription("http://192.168.1.61:60006/d.xml", []byte(strings.Replace(denonDescription, "<URLBase>http://192.168.1.61:", "<URLBase>http://127.0.0.1:", 1)))
+	if err != nil || info.rc.control != "http://192.168.1.61:60006/upnp/control/RenderingControl" {
+		t.Errorf("foreign URLBase: %v %+v", err, info)
+	}
+}
+
+func TestUPnPNoRedirect(t *testing.T) {
+	hit := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		io.WriteString(w, denonDescription)
+	}))
+	defer other.Close()
+	dev := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusFound))
+	defer dev.Close()
+	if _, err := fetchDescription(context.Background(), dev.URL); err == nil || hit {
+		t.Fatalf("redirect followed: %v %v", err, hit)
 	}
 }
 

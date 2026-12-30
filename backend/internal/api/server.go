@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,6 +69,7 @@ type Server struct {
 	aiCoverage    [3]int64            // analysed, total, failed tracks (ai/status, counting takes a second)
 	aiCoverageAt  time.Time           // when aiCoverage was counted
 	wantedChecked map[int64]time.Time // when the wish list of a user was last compared with the collection
+	proxyWarned   map[string]bool     // unknown proxies logged by unknownProxy
 }
 
 func New(cfg *config.Config, pool *pgxpool.Pool, a *auth.Store, sc *scanner.Scanner, web http.Handler) *Server {
@@ -266,7 +268,11 @@ func (s *Server) Handler() http.Handler {
 	if s.web != nil {
 		root.Handle("/", s.web)
 	}
-	return securityHeaders(logRequests(root, func() bool { return s.cfg.SubsonicLog }))
+	h := logRequests(root, func() bool { return s.cfg.SubsonicLog })
+	return securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.unknownProxy(r) // logs a forgotten PAFS_TRUSTED_PROXIES
+		h.ServeHTTP(w, r)
+	}))
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
@@ -292,6 +298,10 @@ func (s *Server) user(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var u auth.User
 		if s.cfg.AuthMode == "none" {
+			if !hostAllowed(r.Host, s.cfg.AllowedHosts) {
+				fail(w, http.StatusForbidden, "this host name is not allowed without login: add it to PAFS_ALLOWED_HOSTS")
+				return
+			}
 			var err error
 			if u, err = s.auth.DefaultUser(r.Context()); err != nil {
 				serverError(w, r, err)
@@ -493,6 +503,62 @@ func pathID(r *http.Request) (int64, bool) {
 	return id, err == nil && id > 0
 }
 
+func inPrefixes(addr string, list []netip.Prefix) bool {
+	a, err := netip.ParseAddr(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	return slices.ContainsFunc(list, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// unknownProxy: the request was forwarded by a proxy that is not in TRUSTED_PROXIES (or the client
+// says so), so where it comes from is not known. The first request of each such proxy in the own
+// network is logged: it is most likely a forgotten setting.
+func (s *Server) unknownProxy(r *http.Request) bool {
+	if r.Header.Get("X-Forwarded-For") == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || inPrefixes(host, s.cfg.TrustedProxies) {
+		return false
+	}
+	if a, err := netip.ParseAddr(host); err == nil && (a.Unmap().IsPrivate() || a.Unmap().IsLoopback()) {
+		s.quickMu.Lock()
+		first := !s.proxyWarned[host] && len(s.proxyWarned) < 10
+		if first {
+			if s.proxyWarned == nil {
+				s.proxyWarned = map[string]bool{}
+			}
+			s.proxyWarned[host] = true
+		}
+		s.quickMu.Unlock()
+		if first {
+			slog.Warn("X-Forwarded-For ignored: if this is your reverse proxy, add it to PAFS_TRUSTED_PROXIES (until then all its clients share one login lockout and cannot use the cast devices of this network)", "from", host)
+		}
+	}
+	return true
+}
+
+// hostAllowed guards AUTH_MODE=none, where every request acts as admin: a website could point its own
+// name to this server and use it through a visitor's browser (DNS rebinding). Allowed are addresses,
+// names nobody can register, and those in PAFS_ALLOWED_HOSTS ("*" = any).
+func hostAllowed(host string, allowed []string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if _, err := netip.ParseAddr(host); err == nil || !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".lan", ".internal", ".home.arpa"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return slices.Contains(allowed, host) || slices.Contains(allowed, "*")
+}
+
 // clientIP is the address of the client. Behind a reverse proxy listed in TRUSTED_PROXIES it is
 // taken from X-Forwarded-For: the rightmost address that is not one of our proxies (anything to
 // the left of it was written by the client and could be forged).
@@ -501,19 +567,7 @@ func clientIP(r *http.Request, trusted []netip.Prefix) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	isTrusted := func(s string) bool {
-		a, err := netip.ParseAddr(strings.TrimSpace(s))
-		if err != nil {
-			return false
-		}
-		a = a.Unmap()
-		for _, p := range trusted {
-			if p.Contains(a) {
-				return true
-			}
-		}
-		return false
-	}
+	isTrusted := func(s string) bool { return inPrefixes(s, trusted) }
 	if len(trusted) == 0 || !isTrusted(host) {
 		return host
 	}

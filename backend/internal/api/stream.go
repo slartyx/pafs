@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -125,7 +124,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid path")
 		return
 	}
-	f, err := os.Open(abs)
+	f, err := s.openTrack(abs)
 	if err != nil {
 		fail(w, 404, "file not available (moved or share offline?)")
 		return

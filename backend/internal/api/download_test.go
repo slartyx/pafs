@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Downloads: only for users the admin allowed, tracks 1:1, releases as zip without site files,
@@ -123,6 +124,15 @@ func TestDownloads(t *testing.T) {
 	if st, _, _ := get(a, zipURL); st != 403 {
 		t.Fatalf("release while banned: %d", st)
 	}
+	resume := func(rg string) int {
+		resp := a.do("GET", trackURL, nil, map[string]string{"Range": rg})
+		defer resp.Body.Close()
+		io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	if st := resume("bytes=1-"); st != 403 {
+		t.Fatalf("range while banned: %d", st)
+	}
 	// admins are not limited
 	if st, _, _ := get(e, trackURL); st != 200 {
 		t.Fatalf("admin track: %d", st)
@@ -135,5 +145,42 @@ func TestDownloads(t *testing.T) {
 	e.pool.QueryRow(ctx, `SELECT count(*) FROM downloads WHERE user_id = $1 AND bytes > 0`, anna.ID).Scan(&n)
 	if n != 4 {
 		t.Fatalf("logged downloads with bytes: %d", n)
+	}
+
+	// a resumed download is no other track, but its bytes count
+	bytesOf := func() (n, sum int64) {
+		e.pool.QueryRow(ctx, `SELECT count(*), sum(bytes) FROM downloads WHERE user_id = $1`, anna.ID).Scan(&n, &sum)
+		return
+	}
+	n0, sum0 := bytesOf()
+	if st := resume("bytes=100-"); st != 206 {
+		t.Fatalf("resumed: %d", st)
+	}
+	// the server logs after the answer is out
+	n1, sum1 := bytesOf()
+	for i := 0; i < 50 && sum1 == sum0; i++ {
+		time.Sleep(20 * time.Millisecond)
+		n1, sum1 = bytesOf()
+	}
+	if n1 != n0 || sum1-sum0 != int64(len(want))-100 {
+		t.Fatalf("resumed: %d more downloads, %d bytes, want %d", n1-n0, sum1-sum0, len(want)-100)
+	}
+	// past the GB limit; without a ban time it is refused, but no ban starts
+	e.cfg.DownloadMaxGB, e.cfg.DownloadBan = 1, 0
+	e.pool.Exec(ctx, `UPDATE downloads SET bytes = 1 << 30 WHERE id = (SELECT max(id) FROM downloads WHERE user_id = $1)`, anna.ID)
+	if st := resume("bytes=100-"); st != 429 {
+		t.Fatalf("resumed past the GB limit: %d", st)
+	}
+	if st, b, _ := get(a, zipURL); st != 429 || !strings.Contains(string(b), "try again later") {
+		t.Fatalf("release past the GB limit: %d %s", st, b)
+	}
+	// without an earlier download a range is a download like any other
+	e.pool.Exec(ctx, `DELETE FROM downloads WHERE user_id = $1`, anna.ID)
+	e.cfg.DownloadMaxTracks = 1
+	if st := resume("bytes=100-"); st != 206 {
+		t.Fatalf("range without a download: %d", st)
+	}
+	if n, _ := bytesOf(); n != 1 {
+		t.Fatalf("range without a download: %d logged", n)
 	}
 }

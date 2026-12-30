@@ -167,7 +167,9 @@ or zipscript dirs. The shares are
 spared: **one download at a time on the whole server**, read at `PAFS_DOWNLOAD_MB_PER_SEC`, every read with the IO
 timeout. A user who downloads more than `PAFS_DOWNLOAD_MAX_TRACKS` tracks or `PAFS_DOWNLOAD_MAX_RELEASES` releases in an
 hour, or more than `PAFS_DOWNLOAD_MAX_GB` in a day, gets no downloads for `PAFS_DOWNLOAD_BAN`; admins see the ban
-in the user list and can lift it. The Subsonic `download` follows the same rules.
+in the user list and can lift it. A resumed track is no new download, but its bytes count. The Subsonic `download`
+follows the same rules. The permission covers these downloads only: playing in original quality sends every
+logged-in user the original file, so it is no copy protection.
 
 **history:** recently played (own last 50 tracks) and most played releases or tracks – own or everybody's, over
 7 days, 30 days, 1 year or all time. A track counts after 30 s of real playback (half of a shorter track); pauses
@@ -350,14 +352,16 @@ the session up again (`connecting to <device>…`); only after 3 minutes without
   the browser.
 - everybody who is logged in **in the server's network** can cast to these devices; a device that plays for someone
   else is taken over after a question. Which clients count as in the network: `PAFS_CAST_CLIENTS` (default:
-  private, loopback and link-local addresses; behind a reverse proxy set `PAFS_TRUSTED_PROXIES`, else every client
-  looks local). Everybody else neither sees nor controls them.
+  private, loopback and link-local addresses). Behind a reverse proxy set `PAFS_TRUSTED_PROXIES`: pafs cannot tell
+  where the clients of an unknown proxy are, so none of them gets these devices, and the proxy is named in the server
+  log. Everybody else neither sees nor controls them.
 - **outside the server's network** Chrome (Android, desktop) casts itself to the Cast devices of the own network:
   `play on…` → `cast device…` opens Chrome's device dialog. The device fetches audio and cover from the pafs address
   the browser uses (it must be reachable from there with a valid HTTPS certificate), with signed links. It sends up to
   50 entries per batch (capped at 48 KB per message to stay below Cast's 64 KB limit) and refills while the tab is
   open. Safari / iPhone and Firefox cannot cast from the browser, DLNA devices are reachable only from the server's
   network.
+- a DLNA renderer found in the network has to describe itself: answers that point to another address are ignored.
 - native Windows install: allow `pafs.exe` inbound UDP in the firewall (mDNS and SSDP answers) and inbound TCP on
   the pafs port (the devices fetch the audio).
 
@@ -371,6 +375,9 @@ HTTP 200):
 ```
 time=… level=WARN msg="login failed" ip=203.0.113.7 via=web user=anna
 ```
+
+The current password asked for when changing it counts like a web login, and an app password can be set five times in
+15 minutes.
 
 `via` is `web` or `subsonic`. For fail2ban: `failregex = msg="login failed" ip=<HOST> via=`. Behind a reverse proxy set
 `PAFS_TRUSTED_PROXIES`, else the log shows (and the lockout counts) the address of the proxy.
@@ -430,6 +437,7 @@ there (they then win over the variable).
 | `PAFS_LIBRARIES` | every dir below `/music` | libraries for the first start; afterwards managed in the settings |
 | `PAFS_LISTEN_ADDR` | `:8080` | listen address |
 | `PAFS_AUTH_MODE` | `users` | `none` = no login (LAN only!) |
+| `PAFS_ALLOWED_HOSTS` | – | only with `PAFS_AUTH_MODE=none`: host names the server may be opened under, `,` separated, `*` = any. Addresses, single names (`nas`) and names ending in `.local`, `.lan`, `.internal`, `.home.arpa` always work; others are refused, so no website can use the server through a browser in the network (DNS rebinding) |
 | `PAFS_ADMIN_USER` / `PAFS_ADMIN_PASSWORD` | `admin` / random | first admin while no users exist |
 | `PAFS_SECURE_COOKIES` | `false` | force secure cookies (automatic behind a trusted HTTPS proxy) |
 | `PAFS_TRUSTED_PROXIES` | – | IP/CIDR of the reverse proxy; only then `X-Forwarded-For` counts (login lockout per real client) |
@@ -454,7 +462,7 @@ there (they then win over the variable).
 | `PAFS_DOWNLOAD_MB_PER_SEC` | `10` | read rate of a download from the share, `0` = unlimited |
 | `PAFS_DOWNLOAD_MAX_TRACKS` / `PAFS_DOWNLOAD_MAX_RELEASES` | `100` / `10` | downloads per user and hour before the ban (`0` = no limit; not for admins) |
 | `PAFS_DOWNLOAD_MAX_GB` | `20` | GB per user and day before the ban |
-| `PAFS_DOWNLOAD_BAN` | `24h` | how long a user who went past a limit cannot download |
+| `PAFS_DOWNLOAD_BAN` | `24h` | how long a user who went past a limit cannot download; `0` = refuse the download, but no ban |
 | `PAFS_FFMPEG` | `ffmpeg` (in `PATH`; in docker `/usr/local/bin/ffmpeg`) | ffmpeg for transcoding (needs libopus, libmp3lame) |
 | `PAFS_TRANSCODE_MAX` | number of CPUs | ffmpeg processes at the same time |
 | `PAFS_SOURCE_URL` | the official repository | source link in settings → system & statistics |

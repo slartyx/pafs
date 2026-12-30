@@ -9,6 +9,8 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -28,6 +30,7 @@ var (
 	ErrSubsonicAPIKey     = errors.New("api keys are not supported: log in with username and app password")
 	ErrSubsonicBadAuth    = errors.New("wrong username or password")
 	ErrSubsonicPassword   = errors.New("the app password needs 8 to 128 characters")
+	ErrSubsonicTries      = errors.New("too many new app passwords, try again in a few minutes")
 	ErrSubsonicSamePasswd = errors.New("use another password than your login password: the app password is kept retrievable for the subsonic token login")
 )
 
@@ -73,6 +76,19 @@ func (s *Store) SetSubsonicPassword(ctx context.Context, userID int64, pw string
 	var hash string
 	if err := s.pool.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, userID).Scan(&hash); err != nil {
 		return err
+	}
+	// the answer tells whether pw is the login password: only a few tries
+	key := failKey{via: "app password", name: strconv.FormatInt(userID, 10)}
+	s.mu.Lock()
+	f := s.failures[key]
+	locked := f != nil && time.Now().Before(f.until)
+	last := !locked && s.countFail(key, maxFails)
+	s.mu.Unlock()
+	if locked {
+		return ErrSubsonicTries
+	}
+	if last {
+		slog.Warn("app password changes locked", "user id", userID, "for", failLock)
 	}
 	if VerifyPassword(hash, pw) {
 		return ErrSubsonicSamePasswd
