@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -46,7 +47,7 @@ var (
 	upnpHTTP = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
 		Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, MaxIdleConnsPerHost: 2,
 		ResponseHeaderTimeout: 5 * time.Second,
-	}}
+	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }} // a device answers itself
 )
 
 // DLNAFeatures is the contentFeatures.dlna.org value for a stream of contentType.
@@ -79,11 +80,11 @@ func browseUPnP(ctx context.Context, wait time.Duration) ([]Device, error) {
 	buf := make([]byte, 4096)
 	for {
 		c.SetReadDeadline(deadline)
-		n, _, err := c.ReadFrom(buf)
+		n, from, err := c.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			break // deadline
 		}
-		if loc := ssdpLocation(buf[:n]); loc != "" && !seen[loc] {
+		if loc := ssdpLocation(buf[:n], from.Addr()); loc != "" && !seen[loc] {
 			seen[loc] = true
 			locations = append(locations, loc)
 		}
@@ -116,8 +117,9 @@ func browseUPnP(ctx context.Context, wait time.Duration) ([]Device, error) {
 	return list, nil
 }
 
-// ssdpLocation reads the description URL from an M-SEARCH answer.
-func ssdpLocation(pkt []byte) string {
+// ssdpLocation reads the description URL from an M-SEARCH answer. It has to be on the device that
+// answered (anybody in the network can answer, and pafs would fetch whatever URL it is told).
+func ssdpLocation(pkt []byte, from netip.Addr) string {
 	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(pkt)), nil)
 	if err != nil {
 		return ""
@@ -127,7 +129,12 @@ func ssdpLocation(pkt []byte) string {
 		return ""
 	}
 	loc := resp.Header.Get("Location")
-	if u, err := url.Parse(loc); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	u, err := url.Parse(loc)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	if a, err := netip.ParseAddr(u.Hostname()); err != nil || a.Unmap() != from.Unmap() {
+		slog.Debug("upnp: answer ignored, its description is on another host", "from", from, "location", loc)
 		return ""
 	}
 	return loc
@@ -215,8 +222,18 @@ func parseDescription(location string, data []byte) (*upnpInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	// everything has to be on the device itself; only a device given by name (PAFS_CAST_DEVICES) may
+	// call itself by its address
+	host, hostErr := netip.ParseAddr(base.Hostname())
+	own := func(u *url.URL) bool {
+		if hostErr != nil {
+			return true
+		}
+		a, err := netip.ParseAddr(u.Hostname())
+		return err == nil && a.Unmap() == host.Unmap()
+	}
 	if root.URLBase != "" {
-		if b, err := url.Parse(strings.TrimSpace(root.URLBase)); err == nil && b.Host != "" {
+		if b, err := url.Parse(strings.TrimSpace(root.URLBase)); err == nil && b.Host != "" && own(b) {
 			base = b
 		}
 	}
@@ -225,7 +242,10 @@ func parseDescription(location string, data []byte) (*upnpInfo, error) {
 		if err != nil || ref == "" {
 			return ""
 		}
-		return base.ResolveReference(r).String()
+		if r = base.ResolveReference(r); (r.Scheme != "http" && r.Scheme != "https") || !own(r) {
+			return ""
+		}
+		return r.String()
 	}
 	d := root.Device.renderer()
 	if d == nil {

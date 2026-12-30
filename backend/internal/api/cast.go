@@ -141,9 +141,12 @@ func (s *Server) castOff(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // castLocal: the client is in the server's network (PAFS_CAST_CLIENTS, by default private, loopback and
-// link-local addresses; behind a proxy the address from TRUSTED_PROXIES). Only such clients see and control
+// link-local addresses; behind a proxy it has to be in TRUSTED_PROXIES). Only such clients see and control
 // the devices pafs found there; everybody else casts from the browser to the devices of their own network.
 func (s *Server) castLocal(r *http.Request) bool {
+	if s.unknownProxy(r) {
+		return false
+	}
 	a, err := netip.ParseAddr(clientIP(r, s.cfg.TrustedProxies))
 	if err != nil {
 		return false

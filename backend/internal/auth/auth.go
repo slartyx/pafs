@@ -349,12 +349,14 @@ func (s *Store) SetPassword(ctx context.Context, userID int64, pw string) error 
 	})
 }
 
-func (s *Store) CheckPassword(ctx context.Context, userID int64, pw string) bool {
+// ConfirmPassword checks the password of a user who is logged in already. Failures count and are
+// logged like those of the login, so a stolen session cannot be used to guess it.
+func (s *Store) ConfirmPassword(ctx context.Context, ip string, u User, pw string) error {
 	var hash string
-	if err := s.pool.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, userID).Scan(&hash); err != nil {
-		return false
+	if err := s.pool.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, u.ID).Scan(&hash); err != nil {
+		return err
 	}
-	return VerifyPassword(hash, pw)
+	return s.checkLogin(ctx, loginKey(ip, viaWeb, u.Username), hash, pw, false)
 }
 
 func (s *Store) SetAdmin(ctx context.Context, userID int64, admin bool) error {

@@ -227,11 +227,17 @@ func (c *covers) lookup(id int64, load func(int64) ([]byte, string, error)) *cov
 	c.inflight[id] = call
 	c.mu.Unlock()
 	go func() {
+		defer func() {
+			if v := recover(); v != nil { // a decoder or tag reader tripped over a broken file
+				slog.Error("panic", "in", "lookup", "id", id, "panic", v)
+				call.data, call.tag, call.err = nil, "", errors.New("lookup failed")
+			}
+			c.mu.Lock()
+			delete(c.inflight, id)
+			c.mu.Unlock()
+			close(call.done)
+		}()
 		call.data, call.tag, call.err = load(id)
-		c.mu.Lock()
-		delete(c.inflight, id)
-		c.mu.Unlock()
-		close(call.done)
 	}()
 	return call
 }
@@ -453,7 +459,11 @@ func (s *Server) findCover(ctx context.Context, id int64) (data []byte, found st
 			slog.Warn("cover: image not readable", "file", p, "err", err)
 			return nil, "", errShareOffline // listed a moment ago: the share is struggling, try later
 		}
-		if b, err := cover.Scale(raw); err == nil {
+		b, err := cover.Scale(raw)
+		if errors.Is(err, cover.ErrTooLarge) {
+			slog.Info("cover: image skipped", "file", p, "err", err)
+		}
+		if err == nil {
 			return b, "file:" + strconv.Itoa(f.Root) + "/" + f.Name, nil
 		}
 	}
@@ -513,7 +523,15 @@ func (s *Server) ioTimeout() time.Duration {
 // to finish on its own, like in the scanner).
 func (s *Server) withIOTimeout(fn func() error) error {
 	done := make(chan error, 1)
-	go func() { done <- fn() }()
+	go func() {
+		defer func() {
+			if v := recover(); v != nil {
+				slog.Error("panic", "in", "share access", "panic", v)
+				done <- fmt.Errorf("share access failed: %v", v)
+			}
+		}()
+		done <- fn()
+	}()
 	select {
 	case err := <-done:
 		return err

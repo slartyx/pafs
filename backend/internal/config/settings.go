@@ -2,11 +2,13 @@ package config
 
 import (
 	"fmt"
-	"net/url"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The server settings page of the admin: every setting with its value and where the value comes
@@ -130,16 +132,14 @@ func secretShow(key, group, help string, get func(*Config) string) def {
 	return def{key: key, group: group, help: help, kind: "text", secret: true, get: get}
 }
 
-// noPassword hides the password of a URL (the database DSN).
-func noPassword(s string) string {
-	u, err := url.Parse(s)
-	if err != nil || u.User == nil {
-		return s
+// noPassword shows where the database is, without the password. The DSN is a URL or key=value pairs,
+// and the password can be in more than one place, so only the harmless parts are put together anew.
+func noPassword(dsn string) string {
+	c, err := pgconn.ParseConfig(dsn)
+	if err != nil {
+		return "set (not readable)"
 	}
-	if _, ok := u.User.Password(); ok {
-		u.User = url.UserPassword(u.User.Username(), "xxxxx")
-	}
-	return u.String()
+	return fmt.Sprintf("postgres://%s:xxxxx@%s/%s", c.User, net.JoinHostPort(c.Host, strconv.Itoa(int(c.Port))), c.Database)
 }
 
 var defs = []def{
@@ -206,6 +206,7 @@ var defs = []def{
 		}
 		return strings.Join(s, ",")
 	}),
+	show("ALLOWED_HOSTS", "server", "host names accepted without login (AUTH_MODE=none)", func(c *Config) string { return strings.Join(c.AllowedHosts, ",") }),
 	show("ADMIN_USER", "server", "first admin while no users exist", func(c *Config) string { return c.AdminUser }),
 	secretShow("ADMIN_PASSWORD", "server", "password of that first admin", func(c *Config) string { return c.AdminPassword }),
 	intDef("SUBSONIC_ARTISTS_MIN_RELEASES", "server", "the artist lists of the Subsonic apps (getArtists, search3 without words) hold only artists with at least this many releases; 1 = all. For apps that cannot cope with a very large artist list", AtOnce, 1, 1000, func(c *Config) *int { return &c.SubsonicArtistMin }),

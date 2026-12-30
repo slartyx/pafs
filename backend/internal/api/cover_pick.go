@@ -263,6 +263,10 @@ func (s *Server) coverPick(w http.ResponseWriter, r *http.Request) {
 	}
 	scaled, err := cover.Scale(raw)
 	if err != nil {
+		if errors.Is(err, cover.ErrTooLarge) {
+			fail(w, 400, err.Error())
+			return
+		}
 		fail(w, 400, "not a usable image")
 		return
 	}
@@ -381,6 +385,10 @@ func (s *Server) coverUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	scaled, err := cover.Scale(raw)
 	if err != nil {
+		if errors.Is(err, cover.ErrTooLarge) {
+			fail(w, 400, err.Error())
+			return
+		}
 		fail(w, 400, "not an image this server can read (jpeg, png, gif, webp)")
 		return
 	}

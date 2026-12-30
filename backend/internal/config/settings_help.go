@@ -39,7 +39,9 @@ var details = map[string]string{
 	"LISTEN_ADDR":          "Address and port the server listens on. Environment only (a change needs a restart).",
 	"CACHE_DIR":            "Local folder for scaled covers, thumbnails and the nfo cache, so the shares are read once per cover. Environment only.",
 	"AUTH_MODE":            "users = login with user accounts, none = no login at all (LAN only!). Environment only.",
-	"TRANSCODE_MAX":        "How many ffmpeg processes may convert audio for playback at the same time. Environment only.",
+	"ALLOWED_HOSTS": "Only with auth_mode none: host names under which the server may be opened, besides addresses, single names (nas) and " +
+		"names ending in .local, .lan, .internal, .home.arpa. Keeps websites from using the server through a browser in the network. Environment only.",
+	"TRANSCODE_MAX": "How many ffmpeg processes may convert audio for playback at the same time. Environment only.",
 	"EMBED_AUTO": "On: the server analyses every track without a vector by itself, but only in the allowed hours (embed_hours), " +
 		"night after night until all are done; a scan has priority. Switched by start / stop under settings > ai search.",
 	"EMBED_PER_SEC": "How many 30 s audio excerpts (about 1 MB each) the analysis reads from the share per second. " +

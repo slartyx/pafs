@@ -73,8 +73,16 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := currentUser(r)
-	if !s.auth.CheckPassword(r.Context(), u.ID, req.Current) {
+	err := s.auth.ConfirmPassword(r.Context(), clientIP(r, s.cfg.TrustedProxies), u, req.Current)
+	switch {
+	case errors.Is(err, auth.ErrThrottle):
+		fail(w, http.StatusTooManyRequests, err.Error())
+		return
+	case errors.Is(err, auth.ErrInvalid):
 		fail(w, 403, "current password is wrong")
+		return
+	case err != nil:
+		serverError(w, r, err)
 		return
 	}
 	if err := s.auth.SetPassword(r.Context(), u.ID, req.New); err != nil {

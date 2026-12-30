@@ -4,6 +4,9 @@ package cover
 import (
 	"bytes"
 	"cmp"
+	"context"
+	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp" // registers the decoder
+	"golang.org/x/sync/semaphore"
 )
 
 // MaxSide is the longest side of a scaled cover in pixels.
@@ -95,6 +99,47 @@ func Candidates(files []File) []File {
 // ThumbSide is the longest side of a thumbnail in the cover grid.
 const ThumbSide = 256
 
+// maxPixels is the largest image that is decoded, and all images decoded at the same time together:
+// decoded, a pixel takes 4 bytes and more, however small the file is. A record sleeve scanned at
+// 600 dpi has about 55 megapixels.
+const maxPixels = 60_000_000
+
+// ErrTooLarge: the image has more than maxPixels.
+var ErrTooLarge = errors.New("image larger than 60 megapixels")
+
+var decoding = semaphore.NewWeighted(maxPixels)
+
+// decode decodes an image after a look at its dimensions. release has to be called when the image is
+// no longer needed.
+func decode(data []byte) (img image.Image, release func(), err error) {
+	c, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, nil, err
+	}
+	if c.Width < 1 || c.Height < 1 {
+		return nil, nil, image.ErrFormat
+	}
+	n := int64(c.Width) * int64(c.Height)
+	if c.Width > maxPixels || c.Height > maxPixels || n > maxPixels {
+		return nil, nil, ErrTooLarge
+	}
+	if err := decoding.Acquire(context.Background(), n); err != nil {
+		return nil, nil, err
+	}
+	release = func() { decoding.Release(n) }
+	defer func() {
+		if v := recover(); v != nil { // a decoder tripped over a broken file: not a usable image
+			img, err = nil, fmt.Errorf("image decoder: %v", v)
+		}
+		if err != nil {
+			release()
+			release = nil
+		}
+	}()
+	img, _, err = image.Decode(bytes.NewReader(data))
+	return img, release, err
+}
+
 // Scale decodes an image (JPEG, PNG, GIF, WebP) and returns it as a JPEG whose longest side is at
 // most MaxSide pixels.
 func Scale(data []byte) ([]byte, error) { return ScaleTo(data, MaxSide) }
@@ -102,10 +147,11 @@ func Scale(data []byte) ([]byte, error) { return ScaleTo(data, MaxSide) }
 // LogoTile decodes a logo and returns it as a square JPEG of MaxSide pixels: the logo centred on
 // white with a margin, so it sits in the cover grid like a cover.
 func LogoTile(data []byte) ([]byte, error) {
-	src, _, err := image.Decode(bytes.NewReader(data))
+	src, release, err := decode(data)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	b := src.Bounds()
 	if b.Dx() < 1 || b.Dy() < 1 {
 		return nil, image.ErrFormat
@@ -130,10 +176,11 @@ func LogoTile(data []byte) ([]byte, error) {
 
 // ScaleTo is Scale for another size (never enlarges).
 func ScaleTo(data []byte, side int) ([]byte, error) {
-	src, _, err := image.Decode(bytes.NewReader(data))
+	src, release, err := decode(data)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w > side || h > side {
