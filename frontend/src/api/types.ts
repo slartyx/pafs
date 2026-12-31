@@ -353,6 +353,8 @@ export interface SearchResult {
   labels: Entity[];
 }
 
+export type ScanMode = "quick" | "full" | "complete";
+
 export interface ScanStatus {
   current: {
     running: boolean;
@@ -368,7 +370,7 @@ export interface ScanStatus {
     removed: number;
     dirsRemoved: number;
     errors: number;
-    skipped?: number; // known releases a quick scan did not open
+    skipped?: number; // known releases that were not opened
   };
   runs: {
     id: number;

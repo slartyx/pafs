@@ -53,7 +53,7 @@ func (p *pendingDirs) add(id int64, n int) {
 }
 
 // mark is called before a file is queued. It returns true when files_pending has to be stored first
-// (a full scan found a missing or changed file in a dir that counted as complete).
+// (a scan found a missing or changed file in a dir that counted as complete).
 func (p *pendingDirs) mark(id int64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

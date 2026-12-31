@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Ban, Check, ChevronRight, Download, FolderOpen, KeyRound, LogOut, Plus, RefreshCw, Save, Search, Shield, Square, Trash2, UserPlus, X } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, LIBRARIES_CHANGED, api } from "../api/client";
-import type { AdminLibrary, LibraryKind, PathCheck, ScanStatus, User } from "../api/types";
+import type { AdminLibrary, LibraryKind, PathCheck, ScanMode, ScanStatus, User } from "../api/types";
 import { IconButton, Spinner } from "../components/ui";
 import { ago, date, number, time } from "../lib/format";
 import { useAppStore } from "../stores/app";
@@ -369,7 +369,7 @@ function LibraryCard({ lib, onChanged, onUp, onDown }: { lib: AdminLibrary; onCh
       });
       const added = roots.some((r) => !lib.roots.includes(r));
       const artistsToggled = (mode === "artists") !== lib.artistDirs;
-      notify(added || (mode !== modeOf(lib) && !artistsToggled) ? "saved – run a scan to read it" : artistsToggled ? "saved – artists reassigned" : "saved");
+      notify(mode !== modeOf(lib) && !artistsToggled ? "saved – run a complete scan to read it" : added ? "saved – run a scan to read it" : artistsToggled ? "saved – artists reassigned" : "saved");
       onChanged();
     } catch (e) {
       notify((e as Error).message);
@@ -377,7 +377,7 @@ function LibraryCard({ lib, onChanged, onUp, onDown }: { lib: AdminLibrary; onCh
       setBusy(false);
     }
   };
-  const scan = async (mode: "quick" | "full") => {
+  const scan = async (mode: ScanMode) => {
     try {
       await api.startScan(mode, lib.id);
       window.dispatchEvent(new Event(SCAN_STARTED));
@@ -432,15 +432,18 @@ function LibraryCard({ lib, onChanged, onUp, onDown }: { lib: AdminLibrary; onCh
             <button type="button" className={`h-8 ${ghost.replace("h-10", "")} text-xs`} disabled={dirty} onClick={() => scan("quick")} title={dirty ? "save first" : "new and removed releases; known releases are not opened"}>
               <RefreshCw size={13} /> quick scan
             </button>
-            <button type="button" className={`h-8 ${ghost.replace("h-10", "")} text-xs`} disabled={dirty} onClick={() => scan("full")} title={dirty ? "save first" : "every file of every release (also changed tags)"}>
+            <button type="button" className={`h-8 ${ghost.replace("h-10", "")} text-xs`} disabled={dirty} onClick={() => scan("full")} title={dirty ? "save first" : "also checks the date of every known release"}>
               full scan
+            </button>
+            <button type="button" className={`h-8 ${ghost.replace("h-10", "")} text-xs`} disabled={dirty} onClick={() => scan("complete")} title={dirty ? "save first" : "every file of every release (also changed tags), slow"}>
+              complete scan
             </button>
           </div>
           <RootsEditor roots={stored} onChange={setRoots} path={pending} setPath={setPending} />
           <FolderModeSelect value={mode} onChange={setMode} />
           <KindSelect value={kind} onChange={setKind} />
           {kind !== lib.kind && kind === "audiobook" && (
-            <p className="text-xs text-muted">its releases lose their labels and leave genres, artists, generator, history and ai search. back to music: a full scan reads the labels again.</p>
+            <p className="text-xs text-muted">its releases lose their labels and leave genres, artists, generator, history and ai search. back to music: a complete scan reads the labels again.</p>
           )}
           {dirty && (
             <div className="flex flex-wrap gap-2">
@@ -539,7 +542,7 @@ function ScanSection() {
       window.removeEventListener(SCAN_STARTED, now);
     };
   }, []);
-  const start = async (mode: "quick" | "full") => {
+  const start = async (mode: ScanMode) => {
     try {
       await api.startScan(mode);
       notify(`${mode} scan started`);
@@ -564,7 +567,7 @@ function ScanSection() {
     }
   };
   const c = st?.current;
-  const spin = (mode: "quick" | "full") => (running && c?.mode === mode ? "animate-spin" : "");
+  const spin = (mode: ScanMode) => (running && c?.mode === mode ? "animate-spin" : "");
   return (
     <Section id="scan" title="scan all libraries" defaultOpen>
       <div className="flex flex-wrap gap-2">
@@ -574,9 +577,12 @@ function ScanSection() {
         <button type="button" className="inline-flex h-10 items-center gap-2 rounded-md border border-line px-4 text-sm hover:bg-elev disabled:opacity-50" disabled={running} onClick={() => start("full")}>
           <RefreshCw size={15} className={spin("full")} /> full scan
         </button>
+        <button type="button" className="inline-flex h-10 items-center gap-2 rounded-md border border-line px-4 text-sm hover:bg-elev disabled:opacity-50" disabled={running} onClick={() => start("complete")}>
+          <RefreshCw size={15} className={spin("complete")} /> complete scan
+        </button>
       </div>
       <p className="mt-2 text-xs text-muted">
-        quick: new and removed releases; a release already in the index is not opened again. full: every file of every release (also changed tags). single libraries: open a library above and use its buttons.
+        quick: new and removed releases, and changed ones of the last 30 days. full: also checks the date of every known release. complete: compares every file (also changed tags), slow. single libraries: open a library above and use its buttons.
       </p>
       {c?.running && (
         <div className="mt-3 rounded-md bg-elev p-3 font-mono text-xs">

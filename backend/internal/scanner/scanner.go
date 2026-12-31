@@ -28,9 +28,18 @@ import (
 type Mode string
 
 const (
-	Quick Mode = "quick" // skips the file check in directories whose mtime did not change
-	Full  Mode = "full"  // stats every file
+	// Quick finds new, moved and removed releases: it lists the dirs releases are in (months, labels)
+	// and opens a known release only when its date changed, which it checks for the recent ones.
+	Quick Mode = "quick"
+	// Full checks the date of every known release.
+	Full Mode = "full"
+	// Complete opens every dir and compares every file. By hand only.
+	Complete Mode = "complete"
 )
+
+// recentDays: a release whose dir date is younger may still be copied or repaired, so a quick scan
+// looks at its date.
+const recentDays = 30
 
 var ErrRunning = errors.New("a scan is already running")
 
@@ -57,7 +66,7 @@ type Status struct {
 	Removed     int64      `json:"removed"`
 	DirsRemoved int64      `json:"dirsRemoved"`
 	Errors      int64      `json:"errors"`
-	Skipped     int64      `json:"skipped"` // known releases a quick scan did not open
+	Skipped     int64      `json:"skipped"` // known releases that were not opened
 }
 
 type counters struct {
@@ -167,6 +176,7 @@ type run struct {
 
 	changedMu sync.Mutex
 	pending   *pendingDirs // dirs whose files are not all in the index yet
+	seen      seenRoots    // merged libraries: which folder was found in which root
 
 	changed map[int64]struct{} // folders whose files changed: finalize fills label/artist gaps from tags
 }
@@ -228,11 +238,11 @@ func (s *Scanner) acquire(ctx context.Context, mode Mode) (release func(), err e
 	}, nil
 }
 
-// LastStarted: when the last scan of all libraries and the last full one began, by hand or by
-// schedule; zero = never.
+// LastStarted: when the last scan of all libraries and the last full (or complete) one began, by hand
+// or by schedule; zero = never.
 func (s *Scanner) LastStarted(ctx context.Context) (scan, full time.Time, err error) {
 	var a, b *time.Time
-	err = s.pool.QueryRow(ctx, `SELECT max(started_at), max(started_at) FILTER (WHERE mode = 'full')
+	err = s.pool.QueryRow(ctx, `SELECT max(started_at), max(started_at) FILTER (WHERE mode IN ('full', 'complete'))
 		FROM scan_runs WHERE libraries IS NULL`).Scan(&a, &b)
 	if a != nil {
 		scan = *a

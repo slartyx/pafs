@@ -102,14 +102,19 @@ walker (N parallel) ──▶ per dir: upsert folder (RETURNING id) + diff again
                                                                                                           └▶ finalize: stats, release flags, has_audio, counts, sweep
 ```
 
-- `quick`: a dir below which the index knows a release (`is_release`) whose `stat` still shows the stored
-  `dir_mtime` is not opened at all (the date in a dir listing is not used: on Windows it is stale): the release and
-  its subtree (disc dirs) are only marked seen (`seen_scan`, one range update on the byte-sorted path per parent).
-  Other dirs whose `dir_mtime` did not change are not `stat`ed file
-  by file (their subdirs are still visited). The dates are stored before the files are read, so `files_pending` marks
-  the dirs a scan has not finished (stopped, killed, a file not readable: `scanner/pending.go`); a quick scan reads
-  those again whatever their date, unreadable files at most twice more. `full`: every dir is visited and every file compared by size and mtime;
-  not scheduled by default (`PAFS_SCAN_INTERVAL_FULL=0`).
+- `quick` and `full` do not open a release the index knows (`is_release`) when the `stat` of its dir and disc dirs
+  still shows the stored `dir_mtime` (the date in a dir listing is not used: on Windows it is stale). `quick` leaves out
+  even that `stat` when the stored date is older than 30 days, so it reads little more than the dirs releases are in.
+  The release and its subtree are only marked seen (`seen_scan`, one range update on the byte-sorted path per parent).
+  Other dirs whose `dir_mtime` did not change are not `stat`ed file by file (their subdirs are still visited).
+  `complete`: every dir is visited and every file compared by size and mtime; only by hand.
+- the dates are stored before the files are read, so `files_pending` marks the dirs a scan has not finished (stopped,
+  killed, a file not readable: `scanner/pending.go`); every scan reads those again whatever their date, unreadable
+  files at most twice more.
+- merged libraries (`scanner/roots.go`): `folders` has one row per path, `tracks.root_idx` says which root a file is
+  in. A release only counts as known in the root its tracks are in. When a dir turns up in another root and is gone
+  from the old one, its tracks are pointed to the new root without reading tags. After a scan without read errors the
+  tracks whose dir was not found in their root are removed; what refers to them moves to the same file in another root.
 - schedule: the intervals count from the last scan of all libraries in `scan_runs` (also one by hand or before a
   restart). A scan that is due while the ai analysis holds the scan lock waits and starts afterwards.
 - a scan can cover selected libraries only; only those are swept. One scan at a time across processes (advisory

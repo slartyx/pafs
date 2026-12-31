@@ -1,7 +1,7 @@
 // pafs is the server and command line of plain.audio.fs, a directory-first audio streaming server.
 //
 //	pafs [serve]                 HTTP server + scheduled scans (default)
-//	pafs scan [quick|full] [LIB] one scan (all libraries, or only the named ones), then exit
+//	pafs scan [MODE] [LIB]       one scan (quick|full|complete; all or only the named libraries), then exit
 //	pafs migrate                 apply database migrations
 //	pafs useradd NAME [-admin]   create a user (password from PAFS_PASSWORD)
 //	pafs reparse [LIB]           read release names again (no share access)
@@ -110,9 +110,12 @@ func run(ctx context.Context, cmd string, args []string) error {
 	switch cmd {
 	case "scan":
 		mode := scanner.Quick
-		if len(args) > 0 && (args[0] == "full" || args[0] == "quick") {
-			mode = scanner.Mode(args[0])
-			args = args[1:]
+		if len(args) > 0 {
+			switch m := scanner.Mode(args[0]); m {
+			case scanner.Quick, scanner.Full, scanner.Complete:
+				mode = m
+				args = args[1:]
+			}
 		}
 		// remaining arguments: library names (case-insensitive); none = all libraries
 		var ids []int

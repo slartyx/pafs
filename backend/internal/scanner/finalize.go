@@ -120,6 +120,9 @@ func (r *run) finalize(ctx context.Context) error {
 		}
 		s.c.dirsRemoved.Add(dirs)
 		s.c.removed.Add(tracks)
+		if err := r.sweepRoots(ctx, lib); err != nil {
+			return err
+		}
 	}
 
 	if err := r.refreshFolders(ctx, true); err != nil {
