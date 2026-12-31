@@ -22,6 +22,7 @@ var details = map[string]string{
 	"LASTFM_KEY": "API key of a Last.fm API account (last.fm/api/account/create). Used for the album and artist intros Wikipedia has none of. " +
 		"Without it Last.fm is not asked. Use the test button to check it.",
 	"SCAN_INTERVAL_QUICK": "How often the quick scan runs on its own (new and changed dirs only, by their dates), e.g. 6h. " +
+		"Counted from the last scan of all libraries; during the ai analysis it waits. " +
 		"0 = only when started by hand. The scan reads the music shares, so keep it rare on a weak share.",
 	"SCAN_INTERVAL_FULL": "How often a full scan (every dir and file) runs on its own, e.g. 168h for once a week. 0 = never on its own; " +
 		"releases do not change once indexed, so a full scan is rarely needed.",

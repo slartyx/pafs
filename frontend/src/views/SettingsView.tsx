@@ -564,14 +564,15 @@ function ScanSection() {
     }
   };
   const c = st?.current;
+  const spin = (mode: "quick" | "full") => (running && c?.mode === mode ? "animate-spin" : "");
   return (
     <Section id="scan" title="scan all libraries" defaultOpen>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} disabled={running} onClick={() => start("quick")}>
-          <RefreshCw size={15} className={running ? "animate-spin" : ""} /> quick scan
+          <RefreshCw size={15} className={spin("quick")} /> quick scan
         </button>
-        <button type="button" className="inline-flex h-10 items-center rounded-md border border-line px-4 text-sm hover:bg-elev disabled:opacity-50" disabled={running} onClick={() => start("full")}>
-          full scan
+        <button type="button" className="inline-flex h-10 items-center gap-2 rounded-md border border-line px-4 text-sm hover:bg-elev disabled:opacity-50" disabled={running} onClick={() => start("full")}>
+          <RefreshCw size={15} className={spin("full")} /> full scan
         </button>
       </div>
       <p className="mt-2 text-xs text-muted">

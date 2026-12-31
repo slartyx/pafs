@@ -226,7 +226,8 @@ func schedule(ctx context.Context, cfg *config.Config, sc *scanner.Scanner, stor
 		}
 	}
 	// the intervals are read every minute: the admin can change them while the server runs
-	lastQuick, lastFull := time.Now(), time.Now()
+	p := scanPlan{start: time.Now()}
+	waiting := false
 	check := time.NewTicker(time.Minute)
 	defer check.Stop()
 	purge := time.Tick(time.Hour)
@@ -235,17 +236,77 @@ func schedule(ctx context.Context, cfg *config.Config, sc *scanner.Scanner, stor
 		case <-ctx.Done():
 			return
 		case now := <-check.C:
-			if d := cfg.ScanIntervalFull; d > 0 && now.Sub(lastFull) >= d {
-				lastFull, lastQuick = now, now
-				sc.Start(ctx, scanner.Full)
-			} else if d := cfg.ScanIntervalQuick; d > 0 && now.Sub(lastQuick) >= d {
-				lastQuick = now
-				sc.Start(ctx, scanner.Quick)
+			if scan, full, err := sc.LastStarted(ctx); err != nil {
+				slog.Warn("scan schedule", "err", err)
+				continue
+			} else {
+				p.seen(scan, full)
 			}
+			mode := p.due(now, cfg.ScanIntervalQuick, cfg.ScanIntervalFull)
+			if mode == "" {
+				waiting = false
+				continue
+			}
+			// the ai analysis or another scan is reading the shares: due until it is through
+			if err := sc.Start(ctx, mode); errors.Is(err, scanner.ErrRunning) {
+				if !waiting {
+					slog.Info("scheduled scan waits", "mode", mode, "reason", err)
+				}
+				waiting = true
+				continue
+			} else if err != nil {
+				slog.Error("scheduled scan", "err", err)
+			}
+			waiting = false
+			p.started(mode, now)
 		case <-purge:
 			store.PurgeExpired(ctx)
 		}
 	}
+}
+
+// scanStartDelay: an overdue scan does not begin right after the server start.
+const scanStartDelay = 10 * time.Minute
+
+// scanPlan decides when the periodic scans are due. The intervals count from the last scan of all
+// libraries, also one by hand or before a restart; without any, from the server start.
+type scanPlan struct {
+	start, scan, full time.Time
+}
+
+func (p *scanPlan) seen(scan, full time.Time) {
+	if scan.After(p.scan) {
+		p.scan = scan
+	}
+	if full.After(p.full) {
+		p.full = full
+	}
+}
+
+func (p *scanPlan) started(mode scanner.Mode, now time.Time) {
+	p.scan = now
+	if mode == scanner.Full {
+		p.full = now
+	}
+}
+
+// due returns the scan to start now, "" = none. A full scan counts as a quick one too.
+func (p *scanPlan) due(now time.Time, quick, full time.Duration) scanner.Mode {
+	over := func(last time.Time, d time.Duration) bool {
+		if last.IsZero() {
+			last = p.start
+		}
+		return d > 0 && now.Sub(last) >= d
+	}
+	switch {
+	case now.Sub(p.start) < min(scanStartDelay, max(quick, full)):
+		return ""
+	case over(p.full, full):
+		return scanner.Full
+	case over(p.scan, quick):
+		return scanner.Quick
+	}
+	return ""
 }
 
 // runEmbed: "embed test [N]" analyses N random tracks (default 200) and reports how long the

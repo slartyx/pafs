@@ -68,6 +68,20 @@ func TestQuickScanSkipsKnownReleases(t *testing.T) {
 		t.Fatalf("%d releases after the quick scan, want 7", releases)
 	}
 
+	// a disc an earlier scan did not finish: its release is opened again although no date changed
+	if _, err := e.pool.Exec(ctx, `WITH d AS (UPDATE folders SET files_pending = 3 WHERE name = 'CD2' RETURNING id)
+		DELETE FROM tracks WHERE folder_id IN (SELECT id FROM d)`); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int64{1, 0} {
+		if err := e.sc.Run(ctx, scanner.Quick); err != nil {
+			t.Fatal(err)
+		}
+		if st := e.sc.Status(); st.Added != want {
+			t.Fatalf("unfinished disc, scan %d: %+v, want %d added", i+1, st, want)
+		}
+	}
+
 	// a release whose dir changed (files added or removed) is read again
 	write(t, filepath.Join(rel, "03-some_artist-third.mp3"), randomBytes(8<<10))
 	if err := e.sc.Run(ctx, scanner.Quick); err != nil {

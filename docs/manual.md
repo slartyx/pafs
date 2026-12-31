@@ -101,8 +101,11 @@ uid `65532` and only needs **read access** to the music.
 again** – releases do not change once they are complete; only the date of its dir is checked (one `stat`), so a
 release with files added to or removed from its dir since the last scan is read once more. *full* compares size
 and modification date of every file of every release (also changed tags) – the repair tool, started by hand.
-Default: quick on start and every 6 h, no scheduled full scan. A running scan can be stopped in the settings; what
-it read so far stays.
+Default: quick on start and every 6 h, no scheduled full scan. The intervals
+count from the last scan of all libraries, also one started by hand or before a restart (then at the earliest ten
+minutes after the start). Scans and the ai analysis never read at the same time: a scan that is due meanwhile starts
+when the analysis ends (`PAFS_EMBED_HOURS`). A running scan can be stopped in the settings; what it read so far stays,
+and the next quick scan reads the rest.
 
 **no data loss:** if a library root is empty or unreadable (share not mounted) or reading a dir fails, the scan
 deletes **nothing** in that library.

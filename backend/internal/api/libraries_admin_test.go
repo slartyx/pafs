@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -79,6 +80,49 @@ func TestScanCancel(t *testing.T) {
 	e.pool.QueryRow(ctx, `SELECT count(*) FROM tracks`).Scan(&after)
 	if after < before || after >= before+20 {
 		t.Fatalf("tracks before %d, after %d: want some but not all of the 20 new ones", before, after)
+	}
+
+	// the date of the dir is stored, but the next quick scan still reads what the stopped one left out
+	if err := e.sc.Run(ctx, scanner.Quick); err != nil {
+		t.Fatal(err)
+	}
+	e.pool.QueryRow(ctx, `SELECT count(*) FROM tracks`).Scan(&after)
+	if after != before+20 {
+		t.Fatalf("quick scan after a stopped one: %d tracks, want %d", after, before+20)
+	}
+	var pending int
+	e.pool.QueryRow(ctx, `SELECT count(*) FROM folders WHERE files_pending > 0`).Scan(&pending)
+	if pending != 0 {
+		t.Fatalf("%d dirs still pending after a complete scan", pending)
+	}
+}
+
+// While something else holds the scan lock (the ai analysis, "pafs scan"), a scan does not start and says so.
+func TestScanLockHeld(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	conn, err := e.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(7231002)`); err != nil {
+		t.Fatal(err)
+	}
+	e.json("POST", "/api/auth/login", map[string]string{"username": "tester", "password": "tester-password"}, 200, nil)
+	e.json("POST", "/api/scan", map[string]any{"mode": "full"}, 409, nil)
+	if err := e.sc.Start(ctx, scanner.Quick); !errors.Is(err, scanner.ErrRunning) {
+		t.Fatalf("start with the lock held: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock(7231002)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sc.Run(ctx, scanner.Full); err != nil {
+		t.Fatal(err)
+	}
+	scan, full, err := e.sc.LastStarted(ctx)
+	if err != nil || time.Since(full) > time.Minute || scan.Before(full) {
+		t.Fatalf("last started: %v %v %v", scan, full, err)
 	}
 }
 
