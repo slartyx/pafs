@@ -17,10 +17,10 @@ import (
 // A merged library shows several roots as one tree: the same path is one row in folders, and
 // tracks.root_idx says which root a file is in. A dir that moves from one root to another (another
 // disk) therefore keeps its folder and its date, only the place of its tracks changes:
-//   - adopt: the files are found at the new place first and the old dir is gone. The tracks follow,
-//     no tags are read and their ids, plays, favorites and ai vectors stay.
-//   - sweepRoots: what is left at a place no scan finds any more is removed. Favorites and the like
-//     go to the same file in another root, when there is one.
+//   - adopt: the files are found at the new place first and are gone from the old one. The tracks
+//     follow, no tags are read and their ids, plays, favorites and ai vectors stay.
+//   - sweepRoots: tracks at a place this scan did not find are removed. Favorites and the like go to
+//     the same file in another root, when there is one.
 
 // seenRoots notes which folders of the merged libraries this scan found in which root.
 type seenRoots struct {
@@ -51,12 +51,13 @@ func (s *seenRoots) has(folder int64, root int16) bool {
 	return ok
 }
 
-// goneFrom reports whether dir t does not exist in another root of its library (one stat).
-func (r *run) goneFrom(t dirTask, root int16) bool {
-	if root < 0 || int(root) >= len(t.lib.roots) {
+// goneFrom reports whether file name of dir t is not in another root of its library (one stat). A
+// root this scan could not read counts as gone: its disk is not asked again for every dir.
+func (r *run) goneFrom(t dirTask, root int16, name string) bool {
+	if root < 0 || int(root) >= len(t.lib.roots) || t.lib.down[root] {
 		return true
 	}
-	p := filepath.Join(t.lib.roots[root], filepath.FromSlash(t.rel))
+	p := filepath.Join(t.lib.roots[root], filepath.FromSlash(t.rel), name)
 	return errors.Is(r.io(p, func() error { _, err := os.Stat(p); return err }), fs.ErrNotExist)
 }
 
@@ -91,8 +92,10 @@ func moveCover(ctx context.Context, tx pgx.Tx, folders []int64, from, to []int16
 }
 
 // sweepRoots removes the tracks of a merged library whose dir this scan did not find in their root.
-// Like the sweep of the folders it only runs when every root was read without an error.
-func (r *run) sweepRoots(ctx context.Context, lib *library) error {
+// When something could not be read (onlyFound: an offline disk, a read error), only those go that this
+// scan found in another root: a dir that moved off a failing disk must not show up twice. Should the
+// disk come back with a copy of its own, the next scan adds it again.
+func (r *run) sweepRoots(ctx context.Context, lib *library, onlyFound bool) error {
 	if len(lib.roots) < 2 {
 		return nil
 	}
@@ -101,16 +104,22 @@ func (r *run) sweepRoots(ctx context.Context, lib *library) error {
 	if err != nil {
 		return err
 	}
-	var gone []int64 // folders with tracks in a root they are not in any more
+	var gone []int64 // folders with tracks in a root they were not found in
+	found := map[int64]bool{}
 	var id int64
 	var root int16
 	if _, err := pgx.ForEachRow(rows, []any{&id, &root}, func() error {
 		if !r.seen.has(id, root) {
 			gone = append(gone, id)
+		} else {
+			found[id] = true
 		}
 		return nil
 	}); err != nil {
 		return err
+	}
+	if onlyFound {
+		gone = slices.DeleteFunc(gone, func(id int64) bool { return !found[id] })
 	}
 	if len(gone) == 0 {
 		return nil
@@ -119,7 +128,7 @@ func (r *run) sweepRoots(ctx context.Context, lib *library) error {
 	gone = slices.Compact(gone)
 	var removed, moved int64
 	for ids := range slices.Chunk(gone, 500) {
-		n, m, err := r.sweepRootDirs(ctx, ids)
+		n, m, err := r.sweepRootDirs(ctx, ids, onlyFound)
 		if err != nil {
 			return err
 		}
@@ -127,28 +136,31 @@ func (r *run) sweepRoots(ctx context.Context, lib *library) error {
 		moved += m
 	}
 	r.s.c.removed.Add(removed)
-	slog.Info("tracks of moved dirs removed from their old root", "library", lib.name, "dirs", len(gone), "tracks", removed, "foundElsewhere", moved)
+	if removed > 0 {
+		slog.Info("tracks of moved dirs removed from their old root", "library", lib.name, "dirs", len(gone), "tracks", removed, "foundElsewhere", moved)
+	}
 	return nil
 }
 
-func (r *run) sweepRootDirs(ctx context.Context, folders []int64) (removed, moved int64, err error) {
+func (r *run) sweepRootDirs(ctx context.Context, folders []int64, onlyFound bool) (removed, moved int64, err error) {
 	type file struct {
 		id, folder int64
 		root       int16
 		name       string
+		size       int64
 	}
 	type key struct {
 		folder int64
 		name   string
 	}
-	rows, err := r.s.pool.Query(ctx, `SELECT id, folder_id, root_idx, filename FROM tracks WHERE folder_id = ANY($1)`, folders)
+	rows, err := r.s.pool.Query(ctx, `SELECT id, folder_id, root_idx, filename, size FROM tracks WHERE folder_id = ANY($1)`, folders)
 	if err != nil {
 		return 0, 0, err
 	}
 	var dead []file
 	live := map[key]file{}
 	var f file
-	if _, err := pgx.ForEachRow(rows, []any{&f.id, &f.folder, &f.root, &f.name}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&f.id, &f.folder, &f.root, &f.name, &f.size}, func() error {
 		if !r.seen.has(f.folder, f.root) {
 			dead = append(dead, f)
 		} else if o, ok := live[key{f.folder, f.name}]; !ok || f.root < o.root {
@@ -164,8 +176,11 @@ func (r *run) sweepRootDirs(ctx context.Context, folders []int64) (removed, move
 	covers := map[rootDir]bool{}
 	slices.SortFunc(dead, func(a, b file) int { return cmp.Compare(a.id, b.id) })
 	for _, d := range dead {
-		all = append(all, d.id)
 		n, ok := live[key{d.folder, d.name}]
+		if onlyFound && (!ok || n.size != d.size) {
+			continue
+		}
+		all = append(all, d.id)
 		if !ok {
 			continue
 		}
@@ -174,6 +189,9 @@ func (r *run) sweepRootDirs(ctx context.Context, folders []int64) (removed, move
 			covers[k] = true
 			coverDirs, coverFrom, coverTo = append(coverDirs, d.folder), append(coverFrom, d.root), append(coverTo, n.root)
 		}
+	}
+	if len(all) == 0 {
+		return 0, 0, nil
 	}
 	err = pgx.BeginFunc(ctx, r.s.pool, func(tx pgx.Tx) error {
 		if len(from) > 0 {

@@ -258,14 +258,137 @@ func TestMovedToOtherRoot(t *testing.T) {
 			t.Fatalf("in both roots, %s: %+v", m, got)
 		}
 	}
-	// a root that cannot be read: nothing is removed
+	// one of the disks is away: the release stays once, at the place that was found
 	if err := os.Rename(filepath.Join(e.root, "labels_b"), filepath.Join(e.root, "away")); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.sc.Run(ctx, scanner.Quick); err != nil {
 		t.Fatal(err)
 	}
-	if got := state(); got.n != 4 {
+	if got := state(); got.n != 2 || got.root != 0 || got.favs != 1 || got.plays != 1 || got.listed != 1 {
 		t.Fatalf("root away: %+v", got)
 	}
+}
+
+// Month dirs move between the disks of a merged library: whatever is left at the old place, every
+// release is there once, at its new place, and what the scan could not find anywhere stays.
+func TestMonthMovesToOtherDisk(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.json("POST", "/api/auth/login", map[string]string{"username": "tester", "password": "tester-password"}, 200, nil)
+	disks := []string{filepath.Join(e.root, "disk1"), filepath.Join(e.root, "disk2"), filepath.Join(e.root, "disk3")}
+	old := time.Now().AddDate(0, -5, 0).Truncate(time.Second)
+	files := []string{"Artist-One-WEB-2024-GRP/01-a.mp3", "Artist-One-WEB-2024-GRP/02-b.mp3", "Artist-Two-2CD-2024-GRP/CD1/101-c.mp3", "Artist-Two-2CD-2024-GRP/CD2/201-d.mp3"}
+	age := func(dir string) { // like files that were copied with their dates
+		filepath.WalkDir(dir, func(p string, _ os.DirEntry, _ error) error { return os.Chtimes(p, old, old) })
+	}
+	for i, m := range []string{"2024-06", "2024-07", "2024-08", "2024-09"} {
+		disk := disks[i/2] // two months on disk1, two on disk2
+		for _, f := range files {
+			write(t, filepath.Join(disk, m, filepath.FromSlash(f)), randomBytes(8<<10))
+		}
+		age(filepath.Join(disk, m))
+	}
+	write(t, filepath.Join(disks[2], "2024-10", "Artist-Three-WEB-2024-GRP", "01-e.mp3"), randomBytes(8<<10))
+	var lib struct {
+		ID int `json:"id"`
+	}
+	e.json("POST", "/api/admin/libraries", map[string]any{"name": "Disks", "roots": disks}, 201, &lib)
+	scan := func(m scanner.Mode) scanner.Status {
+		t.Helper()
+		if err := e.sc.Run(ctx, m, lib.ID); err != nil {
+			t.Fatal(err)
+		}
+		return e.sc.Status()
+	}
+	scan(scanner.Quick)
+	type place struct{ root, tracks, ids int }
+	where := func(month string) (p place) { // root -1 = in several roots
+		t.Helper()
+		if err := e.pool.QueryRow(ctx, `SELECT CASE WHEN count(DISTINCT t.root_idx) = 1 THEN min(t.root_idx) ELSE -1 END, count(*), coalesce(sum(t.id), 0)
+			FROM tracks t JOIN folders f ON f.id = t.folder_id WHERE f.library_id = $1 AND f.path LIKE $2`, lib.ID, month+"/%").Scan(&p.root, &p.tracks, &p.ids); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	want := func(what, month string, root, tracks int) {
+		t.Helper()
+		if p := where(month); p.root != root || p.tracks != tracks {
+			t.Fatalf("%s: %s is %+v, want %d tracks in root %d; scan %+v", what, month, p, tracks, root, e.sc.Status())
+		}
+		var doubled int
+		e.pool.QueryRow(ctx, `SELECT count(*) FROM folders WHERE library_id = $1 AND is_release AND rel_tracks > 2`, lib.ID).Scan(&doubled)
+		if doubled != 0 {
+			t.Fatalf("%s: %d releases with doubled tracks", what, doubled)
+		}
+	}
+	want("start", "2024-06", 0, 4)
+
+	// 1. the whole month moves
+	before := where("2024-06")
+	if err := os.Rename(filepath.Join(disks[0], "2024-06"), filepath.Join(disks[2], "2024-06")); err != nil {
+		t.Fatal(err)
+	}
+	if st := scan(scanner.Quick); st.Added != 0 || st.Updated != 4 {
+		t.Fatalf("month moved: %+v, want 4 updated and nothing read again", st)
+	}
+	want("month moved", "2024-06", 2, 4)
+	if p := where("2024-06"); p.ids != before.ids {
+		t.Fatal("month moved: its tracks are new ones")
+	}
+
+	// 2. copied first, a scan in between, then deleted at the old place
+	src, dst := filepath.Join(disks[0], "2024-07"), filepath.Join(disks[1], "2024-07")
+	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+		t.Fatal(err)
+	}
+	age(dst)
+	scan(scanner.Quick)
+	if p := where("2024-07"); p.root != -1 || p.tracks != 8 {
+		t.Fatalf("copied: %+v, want both copies", p)
+	}
+	for _, f := range files { // first only the files, the empty dirs stay
+		os.Remove(filepath.Join(src, filepath.FromSlash(f)))
+	}
+	scan(scanner.Quick)
+	want("copied and files deleted", "2024-07", 1, 4)
+	os.RemoveAll(src)
+	write(t, filepath.Join(disks[0], "2024-01", "Artist-Four-WEB-2024-GRP", "01-f.mp3"), randomBytes(8<<10)) // disk1 is not empty
+	scan(scanner.Quick)
+	want("copied and deleted", "2024-07", 1, 4)
+
+	// 3. the files moved one by one, the dirs of the old place are still there, empty
+	src, dst = filepath.Join(disks[1], "2024-08"), filepath.Join(disks[0], "2024-08")
+	for i, f := range files {
+		to := filepath.Join(dst, filepath.FromSlash(f))
+		os.MkdirAll(filepath.Dir(to), 0o755)
+		if err := os.Rename(filepath.Join(src, filepath.FromSlash(f)), to); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 { // a scan in the middle of it
+			scan(scanner.Quick)
+		}
+	}
+	age(dst)
+	scan(scanner.Quick)
+	want("empty dirs left", "2024-08", 0, 4)
+	scan(scanner.Quick)
+	want("empty dirs left, once more", "2024-08", 0, 4)
+
+	// 4. copied off a disk that then fails: the copies count, the rest of that disk stays in the index
+	src, dst = filepath.Join(disks[1], "2024-09"), filepath.Join(disks[0], "2024-09")
+	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+		t.Fatal(err)
+	}
+	age(dst)
+	scan(scanner.Quick)
+	if err := os.Rename(disks[1], disks[1]+"-dead"); err != nil {
+		t.Fatal(err)
+	}
+	if st := scan(scanner.Quick); st.Errors == 0 {
+		t.Fatalf("dead disk: %+v, want an error", st)
+	}
+	want("dead disk", "2024-09", 0, 4)
+	want("dead disk, not copied", "2024-07", 1, 4)
+	want("other disks", "2024-06", 2, 4)
 }

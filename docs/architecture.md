@@ -113,8 +113,9 @@ walker (N parallel) ──▶ per dir: upsert folder (RETURNING id) + diff again
   files at most twice more.
 - merged libraries (`scanner/roots.go`): `folders` has one row per path, `tracks.root_idx` says which root a file is
   in. A release only counts as known in the root its tracks are in. When a dir turns up in another root and is gone
-  from the old one, its tracks are pointed to the new root without reading tags. After a scan without read errors the
-  tracks whose dir was not found in their root are removed; what refers to them moves to the same file in another root.
+  from the old one, its tracks are pointed to the new root without reading tags. After the walk the tracks whose dir was
+  not found in their root are removed; what refers to them moves to the same file in another root. With read errors or
+  a root offline only those are removed whose file was found in another root.
 - schedule: the intervals count from the last scan of all libraries in `scan_runs` (also one by hand or before a
   restart). A scan that is due while the ai analysis holds the scan lock waits and starts afterwards.
 - a scan can cover selected libraries only; only those are swept. One scan at a time across processes (advisory

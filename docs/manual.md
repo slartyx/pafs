@@ -107,7 +107,10 @@ are complete.
   – the repair tool, only started by hand. It reads a lot and takes hours on a large collection.
 
 In a library with several paths a dir can move from one to another (another disk): its tracks follow with their
-favorites, plays, playlists and ai vectors, as long as its path below the root stays the same.
+favorites, plays, playlists and ai vectors, as long as its path below the root stays the same (`2024-06` on disk 1 →
+`2024-06` on disk 2). The next scan of any kind takes the old place out of the index, also when the old disk is offline
+or fails: what was found at the new place counts. A dir that gets another path or goes to another library is a new one:
+the old one leaves the index, its favorites and plays are lost.
 
 Default: quick on start and every 6 h, full once a week. The intervals
 count from the last scan of all libraries, also one started by hand or before a restart (then at the earliest ten

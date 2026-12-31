@@ -56,7 +56,7 @@ type knownTrack struct {
 // knownRelease is a release in the index, with the stored dates of its dir and its disc dirs.
 type knownRelease struct {
 	mtime time.Time
-	old   bool // not changed for recentDays
+	old   bool // not changed for recentDays, and in no other root of a merged library
 	discs map[string]time.Time
 }
 
@@ -261,7 +261,12 @@ func (r *run) sameDates(abs string, k *knownRelease) bool {
 // not the ones whose files are in another root: they moved here, or this root has files of its own.
 func (r *run) knownReleases(ctx context.Context, lib *library, root int16, parentID int64) (map[string]*knownRelease, error) {
 	rows, err := r.s.pool.Query(ctx, `
-		SELECT f.name, f.dir_mtime, f.dir_mtime < now() - make_interval(days => $4), c.name, c.dir_mtime
+		SELECT f.name, f.dir_mtime, f.dir_mtime < now() - make_interval(days => $4)
+				-- in two roots: one may be the empty rest of a move
+				AND NOT ($2 AND (EXISTS (SELECT 1 FROM tracks t WHERE t.folder_id = f.id AND t.root_idx <> $3)
+					OR EXISTS (SELECT 1 FROM folders d JOIN tracks t ON t.folder_id = d.id AND t.root_idx <> $3
+						WHERE d.parent_id = f.id AND d.is_disc))),
+			c.name, c.dir_mtime
 		FROM folders f LEFT JOIN folders c ON c.parent_id = f.id AND c.is_disc
 		WHERE f.parent_id = $1 AND f.is_release AND f.files_pending = 0
 			AND NOT EXISTS (SELECT 1 FROM folders p WHERE p.library_id = f.library_id AND p.files_pending > 0
@@ -365,7 +370,7 @@ func (r *run) diffFiles(ctx context.Context, t dirTask, folderID int64, abs stri
 		return true
 	}
 
-	gone := map[int16]bool{} // other roots: is the dir not there any more?
+	gone := map[int16]bool{} // other roots: are the files not there any more?
 	adopted := map[int16][]int64{}
 	for _, e := range audio {
 		var info fs.FileInfo
@@ -387,7 +392,7 @@ func (r *run) diffFiles(ctx context.Context, t dirTask, folderID int64, abs stri
 			}
 		} else if k, ok := elsewhere[name]; ok && k.size == size && k.mtime == mt.UnixMicro() {
 			if _, checked := gone[k.root]; !checked {
-				gone[k.root] = r.goneFrom(t, k.root)
+				gone[k.root] = r.goneFrom(t, k.root, name)
 			}
 			if gone[k.root] {
 				adopted[k.root] = append(adopted[k.root], k.id)

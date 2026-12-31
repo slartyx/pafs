@@ -153,9 +153,10 @@ type library struct {
 	roots      []string
 	labelDirs  bool
 	artistDirs bool
-	audiobook  bool         // an audiobook library: no labels
-	readErrs   atomic.Int64 // ReadDir failures: the sweep is skipped so nothing gets deleted by mistake
-	skipped    atomic.Bool  // a root was not scanned (offline share): no sweep either
+	audiobook  bool           // an audiobook library: no labels
+	readErrs   atomic.Int64   // ReadDir failures: the sweep is skipped so nothing gets deleted by mistake
+	skipped    atomic.Bool    // a root was not scanned (offline share): no sweep either
+	down       map[int16]bool // these roots; written before the walk starts
 }
 
 // run holds the state of one scan.
@@ -518,6 +519,10 @@ func (r *run) walkAll(ctx context.Context) error {
 			if err := r.io(root, func() error { return r.checkRoot(ctx, lib, i) }); err != nil {
 				slog.Warn("library root skipped", "library", lib.name, "root", root, "reason", err)
 				lib.skipped.Store(true)
+				if lib.down == nil {
+					lib.down = map[int16]bool{}
+				}
+				lib.down[int16(i)] = true
 				s.c.errors.Add(1)
 				continue
 			}
