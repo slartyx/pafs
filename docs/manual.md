@@ -102,6 +102,8 @@ are complete.
 
 - *quick* reads the dirs releases are in (months, labels, …) and finds new, moved and removed releases. Of the known
   ones it only checks the dates of those younger than 30 days, which may still have been copied during the last scan.
+  Dirs named like a release but without audio (links of an ftp server) are left out once they are 30 days old; the full
+  scan looks into them.
 - *full* checks the date of every known release (and its disc dirs) and reads the ones with files added or removed.
 - *complete* opens every dir and compares size and date of every file, also files whose tags were changed in place
   – the repair tool, only started by hand. It reads a lot and takes hours on a large collection.

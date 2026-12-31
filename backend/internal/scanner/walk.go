@@ -204,6 +204,14 @@ func (r *run) processDir(ctx context.Context, t dirTask) []dirTask {
 			return nil
 		}
 	}
+	var links map[string]int64
+	if r.mode == Quick && len(subdirs) > 0 {
+		if links, err = r.oldLinks(ctx, id); err != nil {
+			r.readError(t, err)
+			r.pending.unread(id)
+			return nil
+		}
+	}
 	children := make([]dirTask, 0, len(subdirs))
 	for _, e := range subdirs {
 		// in a label library, "_" folders on the label level are not labels (_incoming, _unsorted): skipped
@@ -212,6 +220,10 @@ func (r *run) processDir(ctx context.Context, t dirTask) []dirTask {
 		}
 		if k := known[e.Name()]; k != nil && (r.mode == Quick && k.old || r.sameDates(filepath.Join(abs, e.Name()), k)) {
 			skipped = append(skipped, k.id)
+			continue
+		}
+		if link, ok := links[e.Name()]; ok {
+			skipped = append(skipped, link)
 			continue
 		}
 		c := dirTask{lib: t.lib, root: t.root, rel: path.Join(t.rel, e.Name()), name: e.Name(), parentID: id, depth: t.depth + 1, label: t.label, artist: t.artist}
@@ -300,6 +312,37 @@ func (r *run) knownReleases(ctx context.Context, lib *library, root int16, paren
 		return nil
 	})
 	return known, err
+}
+
+// oldLinks: dirs below folder parentID that are named like a release but hold no audio, by name. On
+// an ftp site these are mostly links (ioFTPD keeps them as dirs with only its own file in them): a
+// month dir that points to the releases in the label dirs. There can be thousands. Quick scans leave
+// out those not changed for recentDays; full scans open them, in case one became a release.
+func (r *run) oldLinks(ctx context.Context, parentID int64) (map[string]int64, error) {
+	// OFFSET 0: look at the few dirs in question by index, do not read all tracks
+	rows, err := r.s.pool.Query(ctx, `
+		SELECT f.id, f.name FROM folders f
+		WHERE f.parent_id = $1 AND NOT f.is_release AND NOT f.is_disc AND f.files_pending = 0
+			AND f.dir_mtime < now() - make_interval(days => $2)
+			AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.folder_id = f.id OFFSET 0)
+			AND NOT EXISTS (SELECT 1 FROM folders c WHERE c.parent_id = f.id
+				AND (c.files_pending > 0 OR c.dir_mtime >= now() - make_interval(days => $2)
+					OR EXISTS (SELECT 1 FROM tracks t WHERE t.folder_id = c.id OFFSET 0)
+					OR EXISTS (SELECT 1 FROM folders g WHERE g.parent_id = c.id OFFSET 0)) OFFSET 0)`, parentID, recentDays)
+	if err != nil {
+		return nil, err
+	}
+	links := map[string]int64{}
+	var id int64
+	var name string
+	_, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error {
+		// not a month or label that is still empty: a new release in there must be found
+		if info := release.Parse(name); info.Year > 0 && info.Group != "" {
+			links[name] = id
+		}
+		return nil
+	})
+	return links, err
 }
 
 // markSeen marks skipped releases and everything below them (disc dirs, scans, ...) as seen by
