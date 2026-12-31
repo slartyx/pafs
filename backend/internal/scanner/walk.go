@@ -55,6 +55,7 @@ type knownTrack struct {
 
 // knownRelease is a release in the index, with the stored dates of its dir and its disc dirs.
 type knownRelease struct {
+	id    int64
 	mtime time.Time
 	old   bool // not changed for recentDays, and in no other root of a merged library
 	discs map[string]time.Time
@@ -195,7 +196,7 @@ func (r *run) processDir(ctx context.Context, t dirTask) []dirTask {
 	// copied during the last scan is read once more. A quick scan leaves out the old ones: that
 	// spares the share a stat for almost every release.
 	var known map[string]*knownRelease
-	var skipped []string
+	var skipped []int64
 	if r.mode != Complete && len(subdirs) > 0 {
 		if known, err = r.knownReleases(ctx, t.lib, t.root, id); err != nil {
 			r.readError(t, err)
@@ -210,7 +211,7 @@ func (r *run) processDir(ctx context.Context, t dirTask) []dirTask {
 			continue
 		}
 		if k := known[e.Name()]; k != nil && (r.mode == Quick && k.old || r.sameDates(filepath.Join(abs, e.Name()), k)) {
-			skipped = append(skipped, path.Join(t.rel, e.Name()))
+			skipped = append(skipped, k.id)
 			continue
 		}
 		c := dirTask{lib: t.lib, root: t.root, rel: path.Join(t.rel, e.Name()), name: e.Name(), parentID: id, depth: t.depth + 1, label: t.label, artist: t.artist}
@@ -261,13 +262,15 @@ func (r *run) sameDates(abs string, k *knownRelease) bool {
 // not the ones whose files are in another root: they moved here, or this root has files of its own.
 func (r *run) knownReleases(ctx context.Context, lib *library, root int16, parentID int64) (map[string]*knownRelease, error) {
 	rows, err := r.s.pool.Query(ctx, `
-		SELECT f.name, f.dir_mtime, f.dir_mtime < now() - make_interval(days => $4)
+		SELECT f.id, f.name, f.dir_mtime, f.dir_mtime < now() - make_interval(days => $4)
 				-- in two roots: one may be the empty rest of a move
 				AND NOT ($2 AND (EXISTS (SELECT 1 FROM tracks t WHERE t.folder_id = f.id AND t.root_idx <> $3)
 					OR EXISTS (SELECT 1 FROM folders d JOIN tracks t ON t.folder_id = d.id AND t.root_idx <> $3
 						WHERE d.parent_id = f.id AND d.is_disc))),
 			c.name, c.dir_mtime
-		FROM folders f LEFT JOIN folders c ON c.parent_id = f.id AND c.is_disc
+		FROM folders f
+			-- OFFSET 0: by index for each release, not by reading all folders for the few discs
+			LEFT JOIN LATERAL (SELECT d.name, d.dir_mtime FROM folders d WHERE d.parent_id = f.id AND d.is_disc OFFSET 0) c ON true
 		WHERE f.parent_id = $1 AND f.is_release AND f.files_pending = 0
 			AND NOT EXISTS (SELECT 1 FROM folders p WHERE p.library_id = f.library_id AND p.files_pending > 0
 				AND p.path >= (f.path || '/') COLLATE "C" AND p.path < (f.path || '0') COLLATE "C")
@@ -278,15 +281,16 @@ func (r *run) knownReleases(ctx context.Context, lib *library, root int16, paren
 		return nil, err
 	}
 	known := map[string]*knownRelease{}
+	var id int64
 	var name string
 	var mt time.Time
 	var old bool
 	var disc *string
 	var discMtime *time.Time
-	_, err = pgx.ForEachRow(rows, []any{&name, &mt, &old, &disc, &discMtime}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&id, &name, &mt, &old, &disc, &discMtime}, func() error {
 		k := known[name]
 		if k == nil {
-			k = &knownRelease{mtime: mt.UTC(), old: old, discs: map[string]time.Time{}}
+			k = &knownRelease{id: id, mtime: mt.UTC(), old: old, discs: map[string]time.Time{}}
 			known[name] = k
 		}
 		if disc != nil {
@@ -299,21 +303,32 @@ func (r *run) knownReleases(ctx context.Context, lib *library, root int16, paren
 }
 
 // markSeen marks skipped releases and everything below them (disc dirs, scans, ...) as seen by
-// this scan, so the sweep keeps them. The subtree is a range of the byte-sorted path:
-// "p/" <= path < "p0" ('0' follows '/').
+// this scan, so the sweep keeps them. The planner cannot know how many releases come in, one or
+// thousands, so the query is written to look up each id by index: OFFSET 0 and the array keep it
+// from reading the whole table instead.
 const markSeenSQL = `
-UPDATE folders f SET seen_scan = $3
-FROM unnest($2::text[]) AS p(path)
-WHERE f.library_id = $1
-	AND (f.path = p.path COLLATE "C" OR (f.path >= (p.path || '/') COLLATE "C" AND f.path < (p.path || '0') COLLATE "C"))
-RETURNING f.id`
+WITH RECURSIVE sub AS (
+	SELECT unnest($1::bigint[]) AS id
+	UNION ALL
+	SELECT c.id FROM sub CROSS JOIN LATERAL (SELECT f.id FROM folders f WHERE f.parent_id = sub.id OFFSET 0) c
+)
+UPDATE folders SET seen_scan = $2 WHERE id = ANY(ARRAY(SELECT id FROM sub))
+RETURNING folders.id`
 
-func (r *run) markSeen(ctx context.Context, t dirTask, paths []string) error {
-	rows, err := r.s.pool.Query(ctx, markSeenSQL, t.lib.id, paths, r.id)
-	if err != nil {
+func (r *run) markSeen(ctx context.Context, t dirTask, releases []int64) error {
+	var ids []int64
+	err := pgx.BeginFunc(ctx, r.s.pool, func(tx pgx.Tx) error {
+		// the planner's guess is far too high: compiling the query would take longer than running it
+		if _, err := tx.Exec(ctx, `SET LOCAL jit = off`); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, markSeenSQL, releases, r.id)
+		if err != nil {
+			return err
+		}
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
 		return err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	})
 	if err == nil && len(t.lib.roots) > 1 {
 		r.seen.add(t.root, ids...)
 	}
