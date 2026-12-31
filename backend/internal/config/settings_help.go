@@ -21,10 +21,11 @@ var details = map[string]string{
 		"Fetched once when a release or label is first shown, kept for 30 days. Off: nothing is asked.",
 	"LASTFM_KEY": "API key of a Last.fm API account (last.fm/api/account/create). Used for the album and artist intros Wikipedia has none of. " +
 		"Without it Last.fm is not asked. Use the test button to check it.",
-	"SCAN_INTERVAL_QUICK": "How often the quick scan runs on its own (new and changed dirs only, by their dates), e.g. 6h. " +
+	"SCAN_INTERVAL_QUICK": "How often the quick scan runs on its own, e.g. 6h. It finds new and removed releases, and changed ones that are younger than 30 days. " +
+		"Counted from the last scan of all libraries; during the ai analysis it waits. " +
 		"0 = only when started by hand. The scan reads the music shares, so keep it rare on a weak share.",
-	"SCAN_INTERVAL_FULL": "How often a full scan (every dir and file) runs on its own, e.g. 168h for once a week. 0 = never on its own; " +
-		"releases do not change once indexed, so a full scan is rarely needed.",
+	"SCAN_INTERVAL_FULL": "How often a full scan runs on its own, e.g. 168h for once a week. It also checks the date of every known release and reads the changed ones. " +
+		"0 = never on its own. Every single file (also changed tags) is only compared by the complete scan, started by hand.",
 	"SCAN_MAX_FILES_PER_SEC": "Brake for the scan: at most this many audio files have their tags read per second. Protects a weak share or a failing disk. " +
 		"0 = as fast as it goes. Applies from the next scan.",
 	"SCAN_IO_TIMEOUT": "Longest wait for one access to the share (listing a dir, reading a file). A slower one is skipped and counted as hung. " +

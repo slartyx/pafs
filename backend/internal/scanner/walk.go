@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"plainaudiofs/internal/fsx"
 	"plainaudiofs/internal/normalize"
 	"plainaudiofs/internal/release"
@@ -48,6 +50,14 @@ type knownTrack struct {
 	id    int64
 	size  int64
 	mtime int64 // unix microseconds, the precision Postgres keeps
+	root  int16
+}
+
+// knownRelease is a release in the index, with the stored dates of its dir and its disc dirs.
+type knownRelease struct {
+	mtime time.Time
+	old   bool // not changed for recentDays, and in no other root of a merged library
+	discs map[string]time.Time
 }
 
 // processDir upserts one folder, diffs its audio files against the DB and returns its subdirectories.
@@ -130,30 +140,48 @@ func (r *run) processDir(ctx context.Context, t dirTask) []dirTask {
 	}
 	var id int64
 	var oldMtime *time.Time
+	var pending int16
+	var moved bool // its tracks are in another root of a merged library
 	err = s.pool.QueryRow(ctx, `
 		WITH old AS (SELECT dir_mtime FROM folders WHERE library_id = $1 AND path = $2)
-		INSERT INTO folders (library_id, parent_id, path, name, sort_name, search_text, depth, dir_mtime, seen_scan, is_disc, added_at)
-		VALUES ($1, $3, $2, $4, $5, $6, $7, $8, $9, $10, LEAST($8, now()))
+		INSERT INTO folders (library_id, parent_id, path, name, sort_name, search_text, depth, dir_mtime, seen_scan, is_disc, added_at, files_pending)
+		VALUES ($1, $3, $2, $4, $5, $6, $7, $8, $9, $10, LEAST($8, now()), $11)
 		ON CONFLICT (library_id, path) DO UPDATE SET parent_id = EXCLUDED.parent_id, name = EXCLUDED.name,
 			sort_name = EXCLUDED.sort_name, search_text = EXCLUDED.search_text, depth = EXCLUDED.depth,
+			-- see pending.go: the new date alone must not make the dir look complete
+			files_pending = CASE WHEN folders.dir_mtime = EXCLUDED.dir_mtime THEN folders.files_pending ELSE EXCLUDED.files_pending END,
 			dir_mtime = EXCLUDED.dir_mtime, seen_scan = EXCLUDED.seen_scan, is_disc = EXCLUDED.is_disc,
 			-- changed: look again, but a cover the admin added by hand stays
 			cover = CASE WHEN folders.dir_mtime = EXCLUDED.dir_mtime OR folders.cover LIKE 'upload:%' THEN folders.cover END
-		RETURNING id, (SELECT dir_mtime FROM old)`,
-		t.lib.id, t.rel, parent, t.name, normalize.Natural(t.name), normalize.Fold(t.name), t.depth, mtime, r.id, isDisc,
-	).Scan(&id, &oldMtime)
+		RETURNING id, (SELECT dir_mtime FROM old), files_pending,
+			$12 AND EXISTS (SELECT 1 FROM tracks WHERE folder_id = folders.id)
+				AND NOT EXISTS (SELECT 1 FROM tracks WHERE folder_id = folders.id AND root_idx = $13)`,
+		t.lib.id, t.rel, parent, t.name, normalize.Natural(t.name), normalize.Fold(t.name), t.depth, mtime, r.id, isDisc, pendingScans,
+		len(t.lib.roots) > 1 && len(audio) > 0, t.root,
+	).Scan(&id, &oldMtime, &pending, &moved)
 	if err != nil {
 		r.readError(t, err)
 		return nil
 	}
 
-	unchanged := r.mode == Quick && oldMtime != nil && oldMtime.Equal(mtime)
+	if len(t.lib.roots) > 1 && len(audio) > 0 {
+		r.seen.add(t.root, id)
+	}
+	r.pending.start(id, pending)
+	defer func() {
+		if ctx.Err() == nil { // stopped: the dir stays pending
+			r.pending.done(id)
+		}
+	}()
+
+	unchanged := r.mode != Complete && oldMtime != nil && oldMtime.Equal(mtime) && pending == 0 && !moved
 	if !unchanged {
 		// updateRelease resets artist/label to what the name says; finalize re-applies the tags
 		r.diffFiles(ctx, t, id, abs, audio)
 		r.markChanged(id)
 		if err := r.updateRelease(ctx, t, id, abs, isDisc, len(audio) > 0, hasDiscChild, dirLabel, dirGenre, nfo); err != nil {
 			r.readError(t, err)
+			r.pending.unread(id)
 		}
 	} else {
 		s.c.files.Add(int64(len(audio)))
@@ -162,14 +190,16 @@ func (r *run) processDir(ctx context.Context, t dirTask) []dirTask {
 	if t.depth >= maxDepth {
 		return nil
 	}
-	// quick scan: a release that is already indexed is not opened again (releases do not change
-	// once they are complete). Only its dir date from this listing is compared, so a release that
-	// was still being copied during the last scan is read once more.
-	var known map[string]time.Time
+	// A release that is already indexed is not opened again: releases do not change once they are
+	// complete. Only the dates of its dir and its disc dirs are compared, so one that was still being
+	// copied during the last scan is read once more. A quick scan leaves out the old ones: that
+	// spares the share a stat for almost every release.
+	var known map[string]*knownRelease
 	var skipped []string
-	if r.mode == Quick && len(subdirs) > 0 {
-		if known, err = r.knownReleases(ctx, id); err != nil {
+	if r.mode != Complete && len(subdirs) > 0 {
+		if known, err = r.knownReleases(ctx, t.lib, t.root, id); err != nil {
 			r.readError(t, err)
+			r.pending.unread(id)
 			return nil
 		}
 	}
@@ -179,17 +209,9 @@ func (r *run) processDir(ctx context.Context, t dirTask) []dirTask {
 		if (t.lib.labelDirs || t.lib.artistDirs) && t.depth == 0 && strings.HasPrefix(e.Name(), "_") {
 			continue
 		}
-		if mt, ok := known[e.Name()]; ok {
-			// the dir date comes from a stat of the dir itself: the date in a listing is stale on NTFS
-			// (it only follows changes inside the dir much later), so it would hide new and removed files.
-			// One stat instead of a listing and a stat per file; on error the dir is read as usual.
-			child := filepath.Join(abs, e.Name())
-			var info fs.FileInfo
-			if err := r.io(child, func() (e2 error) { info, e2 = os.Stat(child); return }); err == nil &&
-				info.ModTime().UTC().Truncate(time.Microsecond).Equal(mt) {
-				skipped = append(skipped, path.Join(t.rel, e.Name()))
-				continue
-			}
+		if k := known[e.Name()]; k != nil && (r.mode == Quick && k.old || r.sameDates(filepath.Join(abs, e.Name()), k)) {
+			skipped = append(skipped, path.Join(t.rel, e.Name()))
+			continue
 		}
 		c := dirTask{lib: t.lib, root: t.root, rel: path.Join(t.rel, e.Name()), name: e.Name(), parentID: id, depth: t.depth + 1, label: t.label, artist: t.artist}
 		if t.lib.labelDirs && t.depth == 0 {
@@ -201,8 +223,9 @@ func (r *run) processDir(ctx context.Context, t dirTask) []dirTask {
 		}
 		children = append(children, c)
 	}
+	r.pending.add(id, len(children)) // done once each was visited (walkAll)
 	if len(skipped) > 0 {
-		if err := r.markSeen(ctx, t.lib.id, skipped); err != nil {
+		if err := r.markSeen(ctx, t, skipped); err != nil {
 			// not marked: they would be swept, so the read error keeps the sweep off for this library
 			r.readError(t, err)
 			return children
@@ -212,23 +235,67 @@ func (r *run) processDir(ctx context.Context, t dirTask) []dirTask {
 	return children
 }
 
-// knownReleases: the releases below folder parentID in the index, by dir name, with their dir date.
-func (r *run) knownReleases(ctx context.Context, parentID int64) (map[string]time.Time, error) {
-	rows, err := r.s.pool.Query(ctx, `SELECT name, dir_mtime FROM folders WHERE parent_id = $1 AND is_release AND dir_mtime IS NOT NULL`, parentID)
+// sameDates compares the dates of a known release with the share. They come from a stat of the dir
+// itself: the date in a listing is stale on NTFS (it only follows changes inside the dir much later),
+// so it would hide new and removed files. One stat per dir instead of a listing and a stat per file;
+// on an error the release is opened as usual.
+func (r *run) sameDates(abs string, k *knownRelease) bool {
+	same := func(p string, want time.Time) bool {
+		var info fs.FileInfo
+		err := r.io(p, func() (e error) { info, e = os.Stat(p); return })
+		return err == nil && info.ModTime().UTC().Truncate(time.Microsecond).Equal(want)
+	}
+	if !same(abs, k.mtime) {
+		return false
+	}
+	for name, mt := range k.discs { // files added to CD2 do not change the date of the release
+		if !same(filepath.Join(abs, name), mt) {
+			return false
+		}
+	}
+	return true
+}
+
+// knownReleases: the releases below folder parentID in the index, by dir name. Not the ones an earlier
+// scan did not finish (files_pending, of the dir or one below it like CD2), and in a merged library
+// not the ones whose files are in another root: they moved here, or this root has files of its own.
+func (r *run) knownReleases(ctx context.Context, lib *library, root int16, parentID int64) (map[string]*knownRelease, error) {
+	rows, err := r.s.pool.Query(ctx, `
+		SELECT f.name, f.dir_mtime, f.dir_mtime < now() - make_interval(days => $4)
+				-- in two roots: one may be the empty rest of a move
+				AND NOT ($2 AND (EXISTS (SELECT 1 FROM tracks t WHERE t.folder_id = f.id AND t.root_idx <> $3)
+					OR EXISTS (SELECT 1 FROM folders d JOIN tracks t ON t.folder_id = d.id AND t.root_idx <> $3
+						WHERE d.parent_id = f.id AND d.is_disc))),
+			c.name, c.dir_mtime
+		FROM folders f LEFT JOIN folders c ON c.parent_id = f.id AND c.is_disc
+		WHERE f.parent_id = $1 AND f.is_release AND f.files_pending = 0
+			AND NOT EXISTS (SELECT 1 FROM folders p WHERE p.library_id = f.library_id AND p.files_pending > 0
+				AND p.path >= (f.path || '/') COLLATE "C" AND p.path < (f.path || '0') COLLATE "C")
+			AND (NOT $2 OR EXISTS (SELECT 1 FROM tracks t WHERE t.folder_id = f.id AND t.root_idx = $3)
+				OR EXISTS (SELECT 1 FROM folders d JOIN tracks t ON t.folder_id = d.id AND t.root_idx = $3
+					WHERE d.parent_id = f.id AND d.is_disc))`, parentID, len(lib.roots) > 1, root, recentDays)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	known := map[string]time.Time{}
-	for rows.Next() {
-		var name string
-		var mt time.Time
-		if err := rows.Scan(&name, &mt); err != nil {
-			return nil, err
+	known := map[string]*knownRelease{}
+	var name string
+	var mt time.Time
+	var old bool
+	var disc *string
+	var discMtime *time.Time
+	_, err = pgx.ForEachRow(rows, []any{&name, &mt, &old, &disc, &discMtime}, func() error {
+		k := known[name]
+		if k == nil {
+			k = &knownRelease{mtime: mt.UTC(), old: old, discs: map[string]time.Time{}}
+			known[name] = k
 		}
-		known[name] = mt.UTC()
-	}
-	return known, rows.Err()
+		if disc != nil {
+			k.discs[*disc] = discMtime.UTC()
+			k.old = k.old && time.Since(*discMtime) > recentDays*24*time.Hour
+		}
+		return nil
+	})
+	return known, err
 }
 
 // markSeen marks skipped releases and everything below them (disc dirs, scans, ...) as seen by
@@ -237,67 +304,122 @@ func (r *run) knownReleases(ctx context.Context, parentID int64) (map[string]tim
 const markSeenSQL = `
 UPDATE folders f SET seen_scan = $3
 FROM unnest($2::text[]) AS p(path)
-WHERE f.library_id = $1 AND f.seen_scan <> $3
-	AND (f.path = p.path COLLATE "C" OR (f.path >= (p.path || '/') COLLATE "C" AND f.path < (p.path || '0') COLLATE "C"))`
+WHERE f.library_id = $1
+	AND (f.path = p.path COLLATE "C" OR (f.path >= (p.path || '/') COLLATE "C" AND f.path < (p.path || '0') COLLATE "C"))
+RETURNING f.id`
 
-func (r *run) markSeen(ctx context.Context, libID int, paths []string) error {
-	_, err := r.s.pool.Exec(ctx, markSeenSQL, libID, paths, r.id)
+func (r *run) markSeen(ctx context.Context, t dirTask, paths []string) error {
+	rows, err := r.s.pool.Query(ctx, markSeenSQL, t.lib.id, paths, r.id)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err == nil && len(t.lib.roots) > 1 {
+		r.seen.add(t.root, ids...)
+	}
 	return err
 }
 
-// diffFiles queues new and changed files for tag reading and deletes vanished ones.
+// diffFiles queues new and changed files for tag reading and deletes vanished ones. Files that came
+// from another root of a merged library keep their tracks (see roots.go).
 func (r *run) diffFiles(ctx context.Context, t dirTask, folderID int64, abs string, audio []fs.DirEntry) (changed bool) {
 	s := r.s
+	if len(audio) == 0 && len(t.lib.roots) > 1 {
+		return false // tracks this root had here: sweepRoots looks for them in the other roots
+	}
 	known := map[string]knownTrack{}
-	rows, err := s.pool.Query(ctx, `SELECT id, filename, size, mtime FROM tracks WHERE folder_id = $1 AND root_idx = $2`, folderID, t.root)
+	elsewhere := map[string]knownTrack{}
+	rows, err := s.pool.Query(ctx, `SELECT id, filename, size, mtime, root_idx FROM tracks WHERE folder_id = $1`, folderID)
 	if err != nil {
 		r.readError(t, err)
+		r.pending.unread(folderID)
 		return false
 	}
 	for rows.Next() {
 		var k knownTrack
 		var name string
 		var mt time.Time
-		if err := rows.Scan(&k.id, &name, &k.size, &mt); err != nil {
+		if err := rows.Scan(&k.id, &name, &k.size, &mt, &k.root); err != nil {
 			rows.Close()
 			r.readError(t, err)
+			r.pending.unread(folderID)
 			return false
 		}
 		k.mtime = mt.UnixMicro()
-		known[name] = k
+		if k.root == t.root {
+			known[name] = k
+		} else {
+			elsewhere[name] = k
+		}
 	}
 	if err := rows.Err(); err != nil {
 		r.readError(t, err)
+		r.pending.unread(folderID)
 		return false
 	}
+	// queued work keeps the dir pending until it is in the index (pending.go)
+	queue := func() bool {
+		if r.pending.mark(folderID) {
+			if _, err := s.pool.Exec(ctx, `UPDATE folders SET files_pending = $2 WHERE id = $1`, folderID, pendingScans); err != nil {
+				r.readError(t, err)
+				r.pending.unread(folderID)
+				return false
+			}
+		}
+		r.pending.add(folderID, 1)
+		return true
+	}
 
+	gone := map[int16]bool{} // other roots: are the files not there any more?
+	adopted := map[int16][]int64{}
 	for _, e := range audio {
 		var info fs.FileInfo
 		err := r.io(filepath.Join(abs, e.Name()), func() (err error) { info, err = e.Info(); return })
+		name := e.Name()
 		if err != nil {
+			delete(known, name) // listed but not readable now: not gone
 			s.c.errors.Add(1)
+			t.lib.readErrs.Add(1)
+			r.pending.unread(folderID)
 			continue
 		}
 		s.c.files.Add(1)
-		name := e.Name()
 		size, mt := info.Size(), info.ModTime().UTC().Truncate(time.Microsecond)
 		if k, ok := known[name]; ok {
 			delete(known, name)
 			if k.size == size && k.mtime == mt.UnixMicro() {
 				continue
 			}
+		} else if k, ok := elsewhere[name]; ok && k.size == size && k.mtime == mt.UnixMicro() {
+			if _, checked := gone[k.root]; !checked {
+				gone[k.root] = r.goneFrom(t, k.root, name)
+			}
+			if gone[k.root] {
+				adopted[k.root] = append(adopted[k.root], k.id)
+				continue
+			}
 		}
 		changed = true
+		if !queue() {
+			return changed
+		}
 		select {
 		case r.tagJobs <- tagJob{lib: t.lib, folderID: folderID, root: t.root, folderName: t.name, abs: filepath.Join(abs, name), filename: name, size: size, mtime: mt}:
 		case <-ctx.Done():
 			return changed
 		}
 	}
+	if err := r.adopt(ctx, folderID, t.root, adopted); err != nil {
+		r.readError(t, err)
+		r.pending.unread(folderID)
+	}
 	for _, k := range known {
 		changed = true
+		if !queue() {
+			return changed
+		}
 		select {
-		case r.writes <- writeItem{deleteID: k.id}:
+		case r.writes <- writeItem{deleteID: k.id, folderID: folderID}:
 		case <-ctx.Done():
 			return changed
 		}
@@ -493,6 +615,7 @@ func (r *run) readError(t dirTask, err error) {
 	}
 	r.s.c.errors.Add(1)
 	t.lib.readErrs.Add(1)
+	r.pending.unread(t.parentID)
 	r.problem(path.Join(t.lib.name, t.rel), err)
 	slog.Warn("scan error", "library", t.lib.name, "path", t.rel, "err", err)
 }

@@ -194,12 +194,13 @@ func (s *Server) startScan(w http.ResponseWriter, r *http.Request) {
 		LibraryID *int   `json:"libraryId"` // only this library; missing = all
 	}
 	if err := readJSON(r, &req); err != nil {
-		fail(w, 400, "expected {mode: quick|full, libraryId?}")
+		fail(w, 400, "expected {mode: quick|full|complete, libraryId?}")
 		return
 	}
 	mode := scanner.Quick
-	if req.Mode == "full" {
-		mode = scanner.Full
+	switch scanner.Mode(req.Mode) {
+	case scanner.Full, scanner.Complete:
+		mode = scanner.Mode(req.Mode)
 	}
 	var libs []int
 	if req.LibraryID != nil {

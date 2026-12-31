@@ -278,7 +278,7 @@ func TestAudiobookSeparation(t *testing.T) {
 		t.Fatalf("back as an audiobook library: %d releases, %d books", relCount, bookCount)
 	}
 	// a scan keeps it that way
-	if err := b.sc.Run(ctx, scanner.Full); err != nil {
+	if err := b.sc.Run(ctx, scanner.Complete); err != nil {
 		t.Fatal(err)
 	}
 	b.pool.QueryRow(ctx, `SELECT release_count, book_count FROM artists WHERE name = $1`, b.author).Scan(&relCount, &bookCount)
@@ -1059,7 +1059,7 @@ func TestAudiobookSeriesGenre(t *testing.T) {
 	if got := genres(); got["Fantasy"] != 4 {
 		t.Fatalf("books after set: %v", got)
 	}
-	if err := b.sc.Run(ctx, scanner.Full); err != nil {
+	if err := b.sc.Run(ctx, scanner.Complete); err != nil {
 		t.Fatal(err)
 	}
 	if got := genres(); got["Fantasy"] != 4 {

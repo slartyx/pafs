@@ -157,8 +157,8 @@ func Load() (*Config, error) {
 	if c.ScanIntervalQuick, err = envDur("SCAN_INTERVAL_QUICK", 6*time.Hour); err != nil {
 		return nil, err
 	}
-	// releases do not change once indexed: no scheduled full scan unless asked for
-	if c.ScanIntervalFull, err = envDur("SCAN_INTERVAL_FULL", 0); err != nil {
+	// quick scans do not look at old releases, so the dates of all of them are checked once a week
+	if c.ScanIntervalFull, err = envDur("SCAN_INTERVAL_FULL", 7*24*time.Hour); err != nil {
 		return nil, err
 	}
 	if c.IOTimeout, err = envDur("SCAN_IO_TIMEOUT", time.Minute); err != nil {

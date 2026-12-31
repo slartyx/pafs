@@ -12,6 +12,7 @@ import (
 type writeItem struct {
 	rec      *trackRecord
 	deleteID int64
+	folderID int64 // of a deleted track
 }
 
 var copyCols = []string{
@@ -65,19 +66,28 @@ func (r *run) writer(ctx context.Context) error {
 	}
 
 	batch := make([]*trackRecord, 0, s.cfg.BatchSize)
-	var dels []int64
+	var dels, delDirs []int64
 	var firstErr error
 	flush := func() {
-		if len(batch) == 0 && len(dels) == 0 {
-			return
-		}
-		if firstErr == nil {
+		if firstErr == nil && len(batch)+len(dels) > 0 {
 			if err := r.flush(ctx, conn.Conn(), batch, dels); err != nil {
 				firstErr = err
 				slog.Error("batch write failed", "err", err)
+			} else {
+				for _, t := range batch {
+					r.pending.done(t.folderID)
+				}
+				for _, id := range delDirs {
+					r.pending.done(id)
+				}
 			}
 		}
-		batch, dels = batch[:0], dels[:0]
+		batch, dels, delDirs = batch[:0], dels[:0], delDirs[:0]
+		if firstErr == nil && ctx.Err() == nil {
+			if err := r.storePending(ctx); err != nil { // they stay pending and are read once more
+				slog.Warn("finished dirs not marked", "err", err)
+			}
+		}
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -91,7 +101,7 @@ func (r *run) writer(ctx context.Context) error {
 			if it.rec != nil {
 				batch = append(batch, it.rec)
 			} else {
-				dels = append(dels, it.deleteID)
+				dels, delDirs = append(dels, it.deleteID), append(delDirs, it.folderID)
 			}
 			if len(batch) >= s.cfg.BatchSize || len(dels) >= s.cfg.BatchSize {
 				flush()

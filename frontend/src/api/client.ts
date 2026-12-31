@@ -1,4 +1,4 @@
-import type { AdminLibrary, AiResult, AiStatus, Atlas, AtlasMapData, AtlasPoint, Book, BookProgress, SeriesGenre, BookSeriesList, CastDevice, CastLink, CastQueue, CastSender, CastStatus, ChatMessage, Count, Draw, DuplicateKind, Duplicates, Entity, Folder, FolderDetail, GenOptions, GroupSound, Journey, LabelFacts, Library, LibraryKind, ListImport, Listener, Listening, Misfits, Page, PathCheck, Playlist, Prefs, ReleaseFacts, Rules, ServerSetting, AiIndexStatus, ScanStatus, SearchResult, Stats, SystemInfo, Track, TreeResult, User, WantedItem } from "./types";
+import type { AdminLibrary, AiResult, AiStatus, Atlas, AtlasMapData, AtlasPoint, Book, BookProgress, SeriesGenre, BookSeriesList, CastDevice, CastLink, CastQueue, CastSender, CastStatus, ChatMessage, Count, Draw, DuplicateKind, Duplicates, Entity, Folder, FolderDetail, GenOptions, GroupSound, Journey, LabelFacts, Library, LibraryKind, ListImport, Listener, Listening, Misfits, Page, PathCheck, Playlist, Prefs, ReleaseFacts, Rules, ServerSetting, AiIndexStatus, ScanMode, ScanStatus, SearchResult, Stats, SystemInfo, Track, TreeResult, User, WantedItem } from "./types";
 
 // fired after libraries were added, renamed, removed or reordered (the sidebar reloads)
 export const LIBRARIES_CHANGED = "pafs:libraries";
@@ -234,7 +234,7 @@ export const api = {
   castStop: (dev: string) => request<CastStatus>("DELETE", `/api/cast/${encodeURIComponent(dev)}`),
 
   scanStatus: () => get<ScanStatus>("/api/scan/status"),
-  startScan: (mode: "quick" | "full", libraryId?: number) => request("POST", "/api/scan", { mode, libraryId }),
+  startScan: (mode: ScanMode, libraryId?: number) => request("POST", "/api/scan", { mode, libraryId }),
   cancelScan: () => request("POST", "/api/scan/cancel", {}),
   adminLibraries: () => get<AdminLibrary[]>("/api/admin/libraries"),
   createLibrary: (lib: { name: string; roots: string[]; labelDirs: boolean; artistDirs: boolean; kind: LibraryKind }) =>

@@ -109,6 +109,9 @@ func (r *run) finalize(ctx context.Context) error {
 	for _, lib := range r.libs {
 		if lib.skipped.Load() || lib.readErrs.Load() > 0 {
 			slog.Warn("sweep skipped for library because of read errors", "library", lib.name, "errors", lib.readErrs.Load())
+			if err := r.sweepRoots(ctx, lib, true); err != nil {
+				return err
+			}
 			continue
 		}
 		var dirs, tracks int64
@@ -120,6 +123,9 @@ func (r *run) finalize(ctx context.Context) error {
 		}
 		s.c.dirsRemoved.Add(dirs)
 		s.c.removed.Add(tracks)
+		if err := r.sweepRoots(ctx, lib, false); err != nil {
+			return err
+		}
 	}
 
 	if err := r.refreshFolders(ctx, true); err != nil {

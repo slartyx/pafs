@@ -28,9 +28,18 @@ import (
 type Mode string
 
 const (
-	Quick Mode = "quick" // skips the file check in directories whose mtime did not change
-	Full  Mode = "full"  // stats every file
+	// Quick finds new, moved and removed releases: it lists the dirs releases are in (months, labels)
+	// and opens a known release only when its date changed, which it checks for the recent ones.
+	Quick Mode = "quick"
+	// Full checks the date of every known release.
+	Full Mode = "full"
+	// Complete opens every dir and compares every file. By hand only.
+	Complete Mode = "complete"
 )
+
+// recentDays: a release whose dir date is younger may still be copied or repaired, so a quick scan
+// looks at its date.
+const recentDays = 30
 
 var ErrRunning = errors.New("a scan is already running")
 
@@ -57,7 +66,7 @@ type Status struct {
 	Removed     int64      `json:"removed"`
 	DirsRemoved int64      `json:"dirsRemoved"`
 	Errors      int64      `json:"errors"`
-	Skipped     int64      `json:"skipped"` // known releases a quick scan did not open
+	Skipped     int64      `json:"skipped"` // known releases that were not opened
 }
 
 type counters struct {
@@ -122,13 +131,15 @@ func (s *Scanner) setPhase(p string) {
 }
 
 // Start runs a scan in the background (libIDs: only these libraries; none = all). It returns
-// ErrRunning if one is active.
+// ErrRunning if one is active or the ai analysis reads the shares.
 func (s *Scanner) Start(ctx context.Context, mode Mode, libIDs ...int) error {
-	if s.running.Load() {
-		return ErrRunning
+	release, err := s.acquire(ctx, mode)
+	if err != nil {
+		return err
 	}
 	go func() {
-		if err := s.Run(ctx, mode, libIDs...); err != nil && !errors.Is(err, ErrRunning) {
+		defer release()
+		if err := s.scan(ctx, mode, libIDs...); err != nil {
 			slog.Error("scan failed", "err", err)
 		}
 	}()
@@ -142,9 +153,10 @@ type library struct {
 	roots      []string
 	labelDirs  bool
 	artistDirs bool
-	audiobook  bool         // an audiobook library: no labels
-	readErrs   atomic.Int64 // ReadDir failures: the sweep is skipped so nothing gets deleted by mistake
-	skipped    atomic.Bool  // a root was not scanned (offline share): no sweep either
+	audiobook  bool           // an audiobook library: no labels
+	readErrs   atomic.Int64   // ReadDir failures: the sweep is skipped so nothing gets deleted by mistake
+	skipped    atomic.Bool    // a root was not scanned (offline share): no sweep either
+	down       map[int16]bool // these roots; written before the walk starts
 }
 
 // run holds the state of one scan.
@@ -164,7 +176,10 @@ type run struct {
 	problems  atomic.Int64
 
 	changedMu sync.Mutex
-	changed   map[int64]struct{} // folders whose files changed: finalize fills label/artist gaps from tags
+	pending   *pendingDirs // dirs whose files are not all in the index yet
+	seen      seenRoots    // merged libraries: which folder was found in which root
+
+	changed map[int64]struct{} // folders whose files changed: finalize fills label/artist gaps from tags
 }
 
 func (r *run) markChanged(id int64) {
@@ -175,12 +190,39 @@ func (r *run) markChanged(id int64) {
 
 // Run scans the given libraries (none = all enabled ones) and blocks until done. Only the scanned
 // libraries are swept; the others keep their index untouched.
-func (s *Scanner) Run(ctx context.Context, mode Mode, libIDs ...int) (err error) {
-	if !s.running.CompareAndSwap(false, true) {
-		return ErrRunning
+func (s *Scanner) Run(ctx context.Context, mode Mode, libIDs ...int) error {
+	release, err := s.acquire(ctx, mode)
+	if err != nil {
+		return err
 	}
-	defer s.running.Store(false)
+	defer release()
+	return s.scan(ctx, mode, libIDs...)
+}
 
+// acquire takes the scan lock, or returns ErrRunning. One scan at a time across processes too
+// (server and "pafs scan" on the same database); the ai analysis holds the same lock.
+func (s *Scanner) acquire(ctx context.Context, mode Mode) (release func(), err error) {
+	if !s.running.CompareAndSwap(false, true) {
+		return nil, ErrRunning
+	}
+	defer func() {
+		if err != nil {
+			s.running.Store(false)
+		}
+	}()
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var locked bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(7231002)`).Scan(&locked); err != nil {
+		conn.Release()
+		return nil, err
+	}
+	if !locked {
+		conn.Release()
+		return nil, fmt.Errorf("%w in another process, or the ai analysis is reading the shares", ErrRunning)
+	}
 	s.mu.Lock()
 	s.mode, s.libs, s.phase, s.started = mode, "", "starting", time.Now()
 	s.c = counters{}
@@ -190,21 +232,30 @@ func (s *Scanner) Run(ctx context.Context, mode Mode, libIDs ...int) (err error)
 	s.folderLabels.Clear()
 	s.artists.Clear()
 	s.folderArtists.Clear()
+	return func() {
+		conn.Exec(context.Background(), `SELECT pg_advisory_unlock(7231002)`)
+		conn.Release()
+		s.running.Store(false)
+	}, nil
+}
 
-	// one scan at a time across processes too (server and "pafs scan" on the same database)
-	lockConn, err := s.pool.Acquire(ctx)
-	if err != nil {
-		return err
+// LastStarted: when the last scan of all libraries and the last full (or complete) one began, by hand
+// or by schedule; zero = never.
+func (s *Scanner) LastStarted(ctx context.Context) (scan, full time.Time, err error) {
+	var a, b *time.Time
+	err = s.pool.QueryRow(ctx, `SELECT max(started_at), max(started_at) FILTER (WHERE mode IN ('full', 'complete'))
+		FROM scan_runs WHERE libraries IS NULL`).Scan(&a, &b)
+	if a != nil {
+		scan = *a
 	}
-	defer lockConn.Release()
-	var locked bool
-	if err := lockConn.QueryRow(ctx, `SELECT pg_try_advisory_lock(7231002)`).Scan(&locked); err != nil {
-		return err
+	if b != nil {
+		full = *b
 	}
-	if !locked {
-		return fmt.Errorf("%w (in another process)", ErrRunning)
-	}
-	defer lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock(7231002)`)
+	return scan, full, err
+}
+
+// scan does the work of Run while the lock is held.
+func (s *Scanner) scan(ctx context.Context, mode Mode, libIDs ...int) (err error) {
 	// we hold the lock, so runs still marked running were killed mid-scan
 	if _, err := s.pool.Exec(ctx, `UPDATE scan_runs SET status = 'aborted', finished_at = coalesce(finished_at, now()) WHERE status = 'running'`); err != nil {
 		return err
@@ -212,7 +263,7 @@ func (s *Scanner) Run(ctx context.Context, mode Mode, libIDs ...int) (err error)
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	r := &run{s: s, mode: mode, changed: map[int64]struct{}{}, cancel: cancel}
+	r := &run{s: s, mode: mode, changed: map[int64]struct{}{}, pending: newPendingDirs(), cancel: cancel}
 	rows, err := s.pool.Query(ctx, `SELECT id, name, roots, label_dirs, artist_dirs, kind = 'audiobook' FROM libraries WHERE enabled ORDER BY position`)
 	if err != nil {
 		return err
@@ -453,6 +504,8 @@ func (r *run) walkAll(ctx context.Context) error {
 						err = errors.New("not readable (network error)")
 					}
 					r.problem(j.abs, err)
+					r.pending.unread(j.folderID)
+					r.pending.done(j.folderID)
 					continue
 				}
 				r.writes <- writeItem{rec: rec}
@@ -466,6 +519,10 @@ func (r *run) walkAll(ctx context.Context) error {
 			if err := r.io(root, func() error { return r.checkRoot(ctx, lib, i) }); err != nil {
 				slog.Warn("library root skipped", "library", lib.name, "root", root, "reason", err)
 				lib.skipped.Store(true)
+				if lib.down == nil {
+					lib.down = map[int16]bool{}
+				}
+				lib.down[int16(i)] = true
 				s.c.errors.Add(1)
 				continue
 			}
@@ -485,6 +542,9 @@ func (r *run) walkAll(ctx context.Context) error {
 				if ctx.Err() == nil {
 					for _, child := range r.processDir(ctx, t) {
 						q.push(child)
+					}
+					if ctx.Err() == nil {
+						r.pending.done(t.parentID)
 					}
 				}
 				q.done()

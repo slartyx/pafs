@@ -9,7 +9,7 @@ Everything in detail. Short version and quick start: [README](../README.md).
 `PAFS_MUSIC_ROOT` is mounted **read-only** at `/music`. Libraries (the roots of the directory browser) are managed
 by an admin under **settings → libraries**: create, rename, delete, add/remove/reorder paths, choose what the first
 directory level means. **check** tells you up front whether the server can read a path. Every library can be
-scanned on its own there (quick or full) without touching the others; on the command line: `pafs scan full Labels`.
+scanned on its own there (quick, full or complete) without touching the others; on the command line: `pafs scan full Labels`.
 New paths are read by the next scan; a removed path takes its tracks out of the index right away (files stay
 untouched).
 
@@ -53,8 +53,8 @@ uid `65532` and only needs **read access** to the music.
 - **label aliases** (optional, `PAFS_LABEL_ALIASES`): a text file with lines `label name=folder name or CODE`, `;`
   starts a comment, case and punctuation do not matter. Labels from zipscript dirs, NFOs and tags are mapped to a
   label dir this way: with `fabric Originals=FABRIC` and `fabric SELECTS=FABRIC` both land on `Fabric_(FABRIC)`.
-  Without a matching dir the label is named like the target. The file is read on every scan; run a **full** scan
-  after changes (a quick scan skips unchanged dirs).
+  Without a matching dir the label is named like the target. The file is read on every scan; run a
+  **complete** scan after changes (the others skip unchanged releases).
 - **hidden:** in label libraries dirs starting with `_` on the label level (`_incoming`, `_unsorted`), and
   (`PAFS_HIDE_DIRS`) `[…]` status dirs, `(incomplete)`, `(no-…)`, dot dirs, `@eaDir`, `#recycle`. Dirs without
   audio do not appear.
@@ -97,12 +97,26 @@ uid `65532` and only needs **read access** to the music.
   no tag; the generator offers them as `no tag · english / instrumental`.
 - playlists (`.m3u`) and `.sfv` are ignored.
 
-**scan modes:** *quick* finds new, moved and removed releases. A release that is already in the index is **not opened
-again** – releases do not change once they are complete; only the date of its dir is checked (one `stat`), so a
-release with files added to or removed from its dir since the last scan is read once more. *full* compares size
-and modification date of every file of every release (also changed tags) – the repair tool, started by hand.
-Default: quick on start and every 6 h, no scheduled full scan. A running scan can be stopped in the settings; what
-it read so far stays.
+**scan modes:** a release that is already in the index is **not opened again** – releases do not change once they
+are complete.
+
+- *quick* reads the dirs releases are in (months, labels, …) and finds new, moved and removed releases. Of the known
+  ones it only checks the dates of those younger than 30 days, which may still have been copied during the last scan.
+- *full* checks the date of every known release (and its disc dirs) and reads the ones with files added or removed.
+- *complete* opens every dir and compares size and date of every file, also files whose tags were changed in place
+  – the repair tool, only started by hand. It reads a lot and takes hours on a large collection.
+
+In a library with several paths a dir can move from one to another (another disk): its tracks follow with their
+favorites, plays, playlists and ai vectors, as long as its path below the root stays the same (`2024-06` on disk 1 →
+`2024-06` on disk 2). The next scan of any kind takes the old place out of the index, also when the old disk is offline
+or fails: what was found at the new place counts. A dir that gets another path or goes to another library is a new one:
+the old one leaves the index, its favorites and plays are lost.
+
+Default: quick on start and every 6 h, full once a week. The intervals
+count from the last scan of all libraries, also one started by hand or before a restart (then at the earliest ten
+minutes after the start). Scans and the ai analysis never read at the same time: a scan that is due meanwhile starts
+when the analysis ends (`PAFS_EMBED_HOURS`). A running scan can be stopped in the settings; what it read so far stays,
+and the next quick scan reads the rest.
 
 **no data loss:** if a library root is empty or unreadable (share not mounted) or reading a dir fails, the scan
 deletes **nothing** in that library.
@@ -263,7 +277,7 @@ release dir of an audiobook library, whether it is one long file or 150 chapter 
 - **subsonic apps** share the position: see below.
 
 A book that is moved or renamed on disk is a new dir and starts unplayed. Switching a library to audiobooks takes
-effect at once (no scan); back to music, a full scan reads the labels again.
+effect at once (no scan); back to music, a complete scan reads the labels again.
 
 ## subsonic apps
 
@@ -443,7 +457,7 @@ there (they then win over the variable).
 | `PAFS_TRUSTED_PROXIES` | – | IP/CIDR of the reverse proxy; only then `X-Forwarded-For` counts (login lockout per real client) |
 | `PAFS_SESSION_TTL` | `720h` | session lifetime (extended while used) |
 | `PAFS_SCAN_ON_START` | `quick` | `off` \| `quick` \| `full` |
-| `PAFS_SCAN_INTERVAL_QUICK` / `PAFS_SCAN_INTERVAL_FULL` | `6h` / `0` | `0` = off |
+| `PAFS_SCAN_INTERVAL_QUICK` / `PAFS_SCAN_INTERVAL_FULL` | `6h` / `168h` | `0` = off |
 | `PAFS_SCAN_DIR_CONCURRENCY` | `16` | parallel dir reads (NFS/SMB: 16–32) |
 | `PAFS_SCAN_TAG_WORKERS` | CPUs × 2 | parallel tag readers |
 | `PAFS_SCAN_MAX_FILES_PER_SEC` | `0` | tag reads per second, `0` = unlimited (protects weak shares) |
@@ -476,6 +490,6 @@ there (they then win over the variable).
 | `PAFS_SUBSONIC_LOG` | `false` | log every call of the Subsonic apps (`subsonic call`: method, user, app, parameters without credentials; not `getCoverArt`) to see what an app uses; also in settings → server (**debug only** – response log files stay on the server and may contain app credentials) |
 | `PAFS_SUBSONIC_ARTISTS_MIN_RELEASES` | `1` | the artist lists of the Subsonic apps (`getArtists`, `search3` without words) hold only artists with at least this many releases (`1` = all); for apps that cannot cope with a very large artist list. A search with words still finds every artist; also in settings → server |
 
-Command line in the container: `docker compose exec app /pafs scan full`, create a user:
+Command line in the container: `docker compose exec app /pafs scan full` (or `quick`, `complete`), create a user:
 `docker compose exec -e PAFS_PASSWORD=… app /pafs useradd NAME -admin`, version: `/pafs version`.
 The version is also returned by `GET /healthz` and `GET /api/version`.
