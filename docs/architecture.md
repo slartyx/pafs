@@ -105,6 +105,7 @@ walker (N parallel) ──▶ per dir: upsert folder (RETURNING id) + diff again
 - `quick` and `full` do not open a release the index knows (`is_release`) when the `stat` of its dir and disc dirs
   still shows the stored `dir_mtime` (the date in a dir listing is not used: on Windows it is stale). `quick` leaves out
   even that `stat` when the stored date is older than 30 days, so it reads little more than the dirs releases are in.
+  It also leaves out dirs of that age that are named like a release but hold no audio (`oldLinks`: ioFTPD links).
   The release and its subtree are only marked seen (`seen_scan`, one range update on the byte-sorted path per parent).
   Other dirs whose `dir_mtime` did not change are not `stat`ed file by file (their subdirs are still visited).
   `complete`: every dir is visited and every file compared by size and mtime; only by hand.

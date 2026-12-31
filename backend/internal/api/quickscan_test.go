@@ -392,3 +392,58 @@ func TestMonthMovesToOtherDisk(t *testing.T) {
 	want("dead disk, not copied", "2024-07", 1, 4)
 	want("other disks", "2024-06", 2, 4)
 }
+
+// Dirs named like a release but without audio are links of an ftp server: a quick scan leaves the old
+// ones out, a full scan notices that one became a release. Other empty dirs are always looked into.
+func TestQuickScanSkipsLinks(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	label := filepath.Join(e.root, "labels", "Label_A_(LA)")
+	const link, approved, fresh = "Some_Artist-Link-(LA090)-WEB-2024-GRP", "Some_Artist-Approved-(LA091)-WEB-2024-GRP", "Some_Artist-Fresh-(LA092)-WEB-2024-GRP"
+	write(t, filepath.Join(label, link, ".ioFTPD"), []byte("link"))
+	write(t, filepath.Join(label, approved, "Approved_by_somebody", ".ioFTPD"), []byte("x"))
+	write(t, filepath.Join(label, fresh, ".ioFTPD"), []byte("link"))
+	month := filepath.Join(e.root, "labels", "Label_New_(LN)") // no release in it yet
+	os.MkdirAll(month, 0o755)
+	old := time.Now().AddDate(0, -3, 0).Truncate(time.Second)
+	for _, p := range []string{filepath.Join(label, approved, "Approved_by_somebody"), filepath.Join(label, approved), filepath.Join(label, link), month} {
+		os.Chtimes(p, old, old)
+	}
+	scan := func(m scanner.Mode) scanner.Status {
+		t.Helper()
+		if err := e.sc.Run(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		st := e.sc.Status()
+		if st.Errors != 0 || st.Removed != 0 || st.DirsRemoved != 0 {
+			t.Fatalf("%s: %+v", m, st)
+		}
+		return st
+	}
+	scan(scanner.Quick)
+	full, quick := scan(scanner.Full), scan(scanner.Quick)
+	if full.Dirs-quick.Dirs != 3 || quick.Skipped-full.Skipped != 2 {
+		t.Fatalf("quick opened %d dirs and skipped %d, full %d and %d; want 3 fewer opened", quick.Dirs, quick.Skipped, full.Dirs, full.Skipped)
+	}
+	var n int
+	e.pool.QueryRow(ctx, `SELECT count(*) FROM folders WHERE name = ANY($1)`, []string{link, approved, fresh, "Approved_by_somebody"}).Scan(&n)
+	if n != 4 {
+		t.Fatalf("%d link dirs in the index, want 4", n)
+	}
+
+	// a release in the empty label and files in the recent link: found by the quick scan
+	write(t, filepath.Join(month, "Other_Artist-Title-(LN001)-WEB-2024-GRP", "01-a.mp3"), randomBytes(8<<10))
+	write(t, filepath.Join(label, fresh, "01-b.mp3"), randomBytes(8<<10))
+	if st := scan(scanner.Quick); st.Added != 2 {
+		t.Fatalf("quick: %+v, want 2 added", st)
+	}
+	// the old link becomes a release, copied with its old date: the next full scan reads it
+	write(t, filepath.Join(label, link, "01-c.mp3"), randomBytes(8<<10))
+	os.Chtimes(filepath.Join(label, link), old.AddDate(0, 0, -1), old.AddDate(0, 0, -1))
+	if st := scan(scanner.Quick); st.Added != 0 {
+		t.Fatalf("quick: %+v, want the old link left out", st)
+	}
+	if st := scan(scanner.Full); st.Added != 1 {
+		t.Fatalf("full: %+v, want the old link read", st)
+	}
+}
