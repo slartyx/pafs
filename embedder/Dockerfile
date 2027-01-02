@@ -22,7 +22,8 @@ ClapProcessor.from_pretrained(m, revision=r).save_pretrained(d); ClapModel.from_
 COPY app.py /app/
 RUN useradd -r -u 65532 embedder
 USER 65532
-ENV TORCH_THREADS=6 PORT=8000 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=/tmp/hf
+# MALLOC_ARENA_MAX: glibc keeps freed memory per thread, without a limit that grows over a long analysis
+ENV TORCH_THREADS=6 PORT=8000 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=/tmp/hf MALLOC_ARENA_MAX=2
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
 CMD ["python", "/app/app.py"]

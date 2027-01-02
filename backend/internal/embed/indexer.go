@@ -361,10 +361,22 @@ func (ix *Indexer) embedOne(ctx context.Context, j job, st *Stats, mu *sync.Mute
 	return nil
 }
 
-// Coverage: how many tracks have a vector.
+// Coverage: how many tracks have a vector. The total comes from library_stats, which every scan
+// rewrites: this is asked for every few seconds (settings > ai search) and every minute at night, and
+// counting the tracks reads the whole table. They are only counted when the totals are not up to date:
+// a library was never scanned, or the last scan died before it wrote them.
 func Coverage(ctx context.Context, pool *pgxpool.Pool) (done, total, failed int64, err error) {
-	err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM emb_clap), (SELECT count(*) FROM tracks t JOIN folders f ON f.id = t.folder_id
-			JOIN libraries lb ON lb.id = f.library_id WHERE lb.kind = 'music'),
-		(SELECT count(*) FROM emb_failures WHERE model = 'clap')`).Scan(&done, &total, &failed)
+	var stale bool
+	err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM emb_clap), coalesce(sum(st.tracks), 0)::bigint,
+			(SELECT count(*) FROM emb_failures WHERE model = 'clap'),
+			coalesce(bool_or(st.library_id IS NULL), false) OR EXISTS (SELECT 1 FROM scan_runs r
+				WHERE r.status <> 'done' AND r.started_at > min(st.updated_at)
+					AND (r.status <> 'running' OR coalesce(r.updated_at, r.started_at) < now() - interval '1 minute'))
+		FROM libraries lb LEFT JOIN library_stats st ON st.library_id = lb.id
+		WHERE lb.kind = 'music'`).Scan(&done, &total, &failed, &stale)
+	if err == nil && stale {
+		err = pool.QueryRow(ctx, `SELECT count(*) FROM tracks t JOIN folders f ON f.id = t.folder_id
+			JOIN libraries lb ON lb.id = f.library_id WHERE lb.kind = 'music'`).Scan(&total)
+	}
 	return
 }

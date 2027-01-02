@@ -111,6 +111,45 @@ func TestAIBrokenTrack(t *testing.T) {
 	}
 }
 
+// The total comes from library_stats; the tracks are only counted when those cannot be right.
+func TestAICoverageTotal(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	var tracks int64
+	e.pool.QueryRow(ctx, `SELECT count(*) FROM tracks`).Scan(&tracks)
+	check := func(what string, want int64) {
+		t.Helper()
+		if _, total, _, err := embed.Coverage(ctx, e.pool); err != nil || total != want {
+			t.Errorf("%s: total %d, want %d (err %v)", what, total, want, err)
+		}
+	}
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("after a scan", tracks)
+
+	// a wrong number in library_stats shows which of the two was used
+	exec(`UPDATE library_stats SET tracks = 1000`)
+	var stored int64
+	e.pool.QueryRow(ctx, `SELECT sum(tracks) FROM library_stats`).Scan(&stored)
+	check("from library_stats", stored)
+	exec(`INSERT INTO scan_runs (mode, started_at, updated_at) VALUES ('quick', now() + interval '1 second', now())`)
+	check("while a scan runs", stored)
+	exec(`UPDATE scan_runs SET updated_at = now() - interval '5 minutes' WHERE status = 'running'`)
+	check("scan died", tracks)
+	exec(`UPDATE scan_runs SET status = 'aborted' WHERE status = 'running'`)
+	check("scan aborted", tracks)
+	exec(`UPDATE library_stats SET updated_at = now() + interval '1 minute'`)
+	check("totals written since", stored)
+	exec(`DELETE FROM library_stats`)
+	check("no totals yet", tracks)
+	exec(`UPDATE libraries SET kind = 'audiobook'`)
+	check("no music library", 0)
+}
+
 func TestAISearch(t *testing.T) {
 	e := setup(t)
 	fake := fakeEmbedder(t)
