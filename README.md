@@ -5,7 +5,7 @@
 I tried a lot of things: Subsonic, Navidrome, Jellyfin, you name it. None of them ever really made me happy. Luckily,
 we have AI now. 🙂 So I built my own music streaming service, and this is what came out of it. Have fun with it!
 
-`v0.7.9` · self-hosted audio streaming for very large MP3/FLAC collections
+`v0.7.10` · self-hosted audio streaming for very large MP3/FLAC collections
 
 plain.audio.fs treats your music the way it is stored: **directories first**. Your folder tree and full release names
 like `Bonobo-Migration-(ZEN195)-WEB-2017-GRP` stay as they are, also with more than a million tracks and scene-style
