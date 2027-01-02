@@ -24,7 +24,12 @@ services:
       - random_page_cost=1.1
       - -c
       - max_wal_size=4GB
+      - -c
+      - autovacuum_work_mem=64MB
     shm_size: 512mb
+    # docker counts the file cache too: without a limit the container grows up to the size of the database.
+    # At least PAFS_PG_SHARED_BUFFERS + 1 GB (or 2.5 x, if that is more), or the kernel may end postgres; 0 = no limit
+    mem_limit: ${PAFS_PG_MEM_LIMIT:-0}
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
@@ -108,7 +113,7 @@ services:
       retries: 3
       start_period: 30s
 
-  # optional ai search (CLAP on the CPU, ~4 GB image, ~2 GB RAM). Start with:
+  # optional ai search (CLAP on the CPU, ~4 GB image, ~1.2 GB RAM). Start with:
   #   docker compose --profile ai up -d     and set PAFS_EMBED_URL=http://embedder:8000 in .env
   # then analyse the collection: docker compose exec app /pafs embed test (then: embed)
   embedder:
@@ -119,6 +124,7 @@ services:
     environment:
       TORCH_THREADS: ${PAFS_EMBED_THREADS:-6}
     cpus: ${PAFS_EMBED_CPUS:-6}
+    mem_limit: ${PAFS_EMBED_MEM_LIMIT:-1536m}
     read_only: true
     tmpfs:
       - /tmp

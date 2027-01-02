@@ -27,7 +27,7 @@ export function AiSection() {
     let alive = true;
     const load = () => api.aiIndex().then((s) => alive && setSt(s), (e: Error) => alive && notify(e.message));
     load();
-    const t = setInterval(load, 5000); // progress while the section is open
+    const t = setInterval(() => !document.hidden && load(), 5000); // progress while the section is on screen
     return () => {
       alive = false;
       clearInterval(t);

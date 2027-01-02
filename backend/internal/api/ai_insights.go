@@ -341,9 +341,11 @@ func (s *Server) computeAtlas(ctx context.Context) (*atlas, *atlasMap, *atlasPla
 	t0 := time.Now()
 	a := &atlas{Model: embed.Model, Computed: time.Now(), Clusters: []atlasCluster{}, Bridges: []atlasBridge{}, Genres: []atlasGenre{},
 		Labels: atlasSignatures{[]SoundGroup{}, []SoundGroup{}}, Artists: atlasSignatures{[]SoundGroup{}, []SoundGroup{}}}
-	if err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM emb_clap), (SELECT count(*) FROM tracks t JOIN folders f ON f.id = t.folder_id WHERE `+musicOnly+`)`).Scan(&a.Tracks, &a.Total); err != nil {
+	done, total, _, err := embed.Coverage(ctx, s.pool)
+	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	a.Tracks, a.Total = done, total
 	rows, err := s.pool.Query(ctx, `
 		WITH rel AS (
 			SELECT coalesce(p.id, f.id) AS rid, e.v FROM emb_clap e

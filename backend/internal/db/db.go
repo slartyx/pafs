@@ -147,6 +147,10 @@ func remapRoots(ctx context.Context, tx pgx.Tx, libID int, old, roots []string) 
 			WHERE f.id = t.folder_id AND f.library_id = $1 AND t.root_idx = ANY($2)`, libID, gone); err != nil {
 			return err
 		}
+		// the totals are wrong from here on: without them they are counted until the next recount
+		if _, err := tx.Exec(ctx, `DELETE FROM library_stats WHERE library_id = $1`, libID); err != nil {
+			return err
+		}
 		slog.Warn("root removed from library: its tracks were dropped from the index", "library", libID, "roots", gone)
 	}
 	if len(from) > 0 {

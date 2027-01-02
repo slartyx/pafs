@@ -261,6 +261,7 @@ func (s *Scanner) scan(ctx context.Context, mode Mode, libIDs ...int) (err error
 		return err
 	}
 
+	parent := ctx // done only when the program ends, not when the scan is cancelled
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	r := &run{s: s, mode: mode, changed: map[int64]struct{}{}, pending: newPendingDirs(), cancel: cancel}
@@ -308,6 +309,12 @@ func (s *Scanner) scan(ctx context.Context, mode Mode, libIDs ...int) (err error
 			status, msg = "failed", err.Error()
 			if errors.Is(err, context.Canceled) || errors.Is(err, ErrCancelled) {
 				status, msg = "cancelled", ""
+			}
+			// what was written so far stays in the index, so the totals of the libraries must follow
+			if parent.Err() == nil {
+				if serr := s.RefreshStats(parent); serr != nil {
+					slog.Warn("library statistics", "err", serr)
+				}
 			}
 		}
 		st := s.Status()

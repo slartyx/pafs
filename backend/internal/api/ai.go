@@ -53,7 +53,7 @@ func (s *Server) aiStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // aiCoverageNow: how many tracks are analysed, counted at most once a minute (the count runs over
-// all tracks and takes a second or more; every start of the web UI asks for it).
+// all vectors; every start of the web UI asks for it).
 func (s *Server) aiCoverageNow(ctx context.Context) ([3]int64, error) {
 	s.quickMu.Lock()
 	c, at := s.aiCoverage, s.aiCoverageAt

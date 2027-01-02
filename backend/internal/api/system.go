@@ -76,6 +76,11 @@ func (s *Server) libraryStats(ctx context.Context) ([]LibraryStats, error) {
 	if err := s.scanner.RefreshStats(ctx); err != nil {
 		return nil, err
 	}
+	// counted in the middle of a scan: older than that scan, so they are not taken for its result when it dies
+	if _, err := s.pool.Exec(ctx, `UPDATE library_stats st SET updated_at = r.started_at - interval '1 second'
+		FROM scan_runs r WHERE r.status = 'running' AND st.updated_at >= r.started_at`); err != nil {
+		return nil, err
+	}
 	list, _, err = read()
 	return list, err
 }

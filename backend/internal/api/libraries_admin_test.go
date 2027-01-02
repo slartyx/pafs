@@ -81,6 +81,12 @@ func TestScanCancel(t *testing.T) {
 	if after < before || after >= before+20 {
 		t.Fatalf("tracks before %d, after %d: want some but not all of the 20 new ones", before, after)
 	}
+	// the totals follow although the scan did not finish
+	var counted int64
+	e.pool.QueryRow(ctx, `SELECT sum(tracks) FROM library_stats`).Scan(&counted)
+	if counted != after {
+		t.Fatalf("library_stats after a stopped scan: %d tracks, want %d", counted, after)
+	}
 
 	// the date of the dir is stored, but the next quick scan still reads what the stopped one left out
 	if err := e.sc.Run(ctx, scanner.Quick); err != nil {

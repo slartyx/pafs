@@ -42,6 +42,22 @@ drives) are always followed; real symlinks only with `PAFS_FOLLOW_SYMLINKS=true`
 (drive not mounted) counts as a read error, so the scan deletes nothing in that library. The container runs as
 uid `65532` and only needs **read access** to the music.
 
+### memory
+
+| container | needs | limit |
+|---|---|---|
+| database | ~1.3 GB with the default `PAFS_PG_SHARED_BUFFERS=1GB` | `PAFS_PG_MEM_LIMIT` (`3g` in `.env.example`) |
+| app | well under 1 GB | – |
+| embedder (ai search) | ~1.2 GB, more than half of it the model file | `PAFS_EMBED_MEM_LIMIT` (`1536m`) |
+
+Docker also counts the **file cache** as used memory. Without a limit the database container therefore grows up to
+the size of the database (11 GB with 1.6 million analysed tracks), and Docker Desktop on Windows hands that back late
+or not at all. An installation from before this setting has no limit: add `PAFS_PG_MEM_LIMIT=3g` to `.env` and run
+`docker compose up -d`; with the ai search `docker compose --profile ai up -d --build`, so the embedder gets its new
+image and limit too. Keep the database limit at `PAFS_PG_SHARED_BUFFERS` + 1 GB or more (2.5 ×, if that is more).
+With a database much larger than the limit the ai analysis and the sound search read more from the disk and get
+somewhat slower.
+
 ### what the scanner understands
 
 - **release** = a dir with audio files; `CD1`/`Disc 2`/… belong to the parent release.
