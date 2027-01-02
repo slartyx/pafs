@@ -53,8 +53,10 @@ uid `65532` and only needs **read access** to the music.
 Docker also counts the **file cache** as used memory. Without a limit the database container therefore grows up to
 the size of the database (11 GB with 1.6 million analysed tracks), and Docker Desktop on Windows hands that back late
 or not at all. An installation from before this setting has no limit: add `PAFS_PG_MEM_LIMIT=3g` to `.env` and run
-`docker compose up -d`. Keep it at 2.5 × `PAFS_PG_SHARED_BUFFERS` or more. With a database much larger than the limit
-the ai analysis and the sound search read more from the disk and get somewhat slower.
+`docker compose up -d`; with the ai search `docker compose --profile ai up -d --build`, so the embedder gets its new
+image and limit too. Keep the database limit at `PAFS_PG_SHARED_BUFFERS` + 1 GB or more (2.5 ×, if that is more).
+With a database much larger than the limit the ai analysis and the sound search read more from the disk and get
+somewhat slower.
 
 ### what the scanner understands
 

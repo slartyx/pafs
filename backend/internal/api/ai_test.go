@@ -146,6 +146,16 @@ func TestAICoverageTotal(t *testing.T) {
 	check("totals written since", stored)
 	exec(`DELETE FROM library_stats`)
 	check("no totals yet", tracks)
+
+	// totals the statistics page counts in the middle of a scan do not pass for the result of that scan
+	e.json("POST", "/api/auth/login", map[string]string{"username": "tester", "password": "tester-password"}, 200, nil)
+	exec(`DELETE FROM scan_runs`)
+	exec(`INSERT INTO scan_runs (mode, updated_at) VALUES ('quick', now())`)
+	e.json("GET", "/api/system", nil, 200, nil)
+	exec(`UPDATE library_stats SET tracks = 1000`)
+	check("counted during a scan", stored)
+	exec(`UPDATE scan_runs SET status = 'aborted' WHERE status = 'running'`)
+	check("that scan aborted", tracks)
 	exec(`UPDATE libraries SET kind = 'audiobook'`)
 	check("no music library", 0)
 }
